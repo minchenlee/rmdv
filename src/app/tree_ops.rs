@@ -247,6 +247,10 @@ impl App {
             return Task::none();
         };
         let kind = if is_dir { "folder" } else { "file" };
+        if self.folder_unread() {
+            // Its row has no tree to go in yet.
+            return self.show_toast("Still reading this folder…".into());
+        }
         if !inside_workspace(&root, &folder) || !folder.is_dir() {
             return self.show_error_toast(format!(
                 "Couldn't create a {kind}: {} is not a folder in this workspace",

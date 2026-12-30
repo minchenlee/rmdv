@@ -7,6 +7,30 @@ Hardware for all numbers: MacBook Pro (Apple M2), macOS 26.x, `--release` build.
 Status note: commits from 2026-06-10 onward are on `perf/render-path`, not yet
 merged to `main`.
 
+## Opening a large folder (MDV-087) and highlight memory (MDV-002, 2026-12-30)
+
+- **Folder scan.** It ran on the interface thread. It now has a thread of its
+  own (`src/app/folder_scan.rs`). The interface waits at most 30 ms for it, so
+  a small folder shows at once with its files, and goes on without it after
+  that.
+- **Fewer disk requests.** The scan asked the disk about every file to tell
+  whether it is a folder. The listing already says so; only links are asked
+  about.
+- **Highlight cache.** It kept the colors of 200 code blocks of any size. It
+  now also stops at 32 MiB.
+
+Debug builds in a 4-core cloud Linux container under Xvfb, **not** the M2 used
+elsewhere in this file. The folder has 8,000 notes in 400 subfolders, on a disk
+slowed down on purpose: 5 ms to open a folder, 1 ms to ask about a file.
+
+| | Before | After |
+| --- | ---: | ---: |
+| Longest wait for an answer (`rmdv screenshot` right after `open-folder`) | 8.88 s | 1.08 s |
+| `rmdv current` with nothing going on, for comparison | 0.22 s | 0.21 s |
+| Peak memory, 200 versions of a 499 KB code block | 845 MB | 47 MB |
+
+A screenshot takes 0.86 s by itself when nothing else goes on.
+
 ## Following the folder and marking changes (MDV-077, 2026-12-24)
 
 A new feature, so there is no "before". Scans, comparisons and store writes run

@@ -155,6 +155,7 @@ mod conflict;
 mod context_menu;
 mod dispatch;
 mod editor_menu;
+mod folder_scan;
 mod full_mindmap;
 mod full_mindmap_state;
 mod full_mindmap_view;
@@ -195,6 +196,7 @@ mod wiki;
 mod zoom_raster;
 use changes::ChangesMessage;
 use context_menu::*;
+use folder_scan::PendingFolderScan;
 use full_mindmap_state::*;
 
 pub use full_mindmap_state::{
@@ -361,6 +363,8 @@ pub struct App {
     /// first ones arrive. It trails `vault_query` while a search runs; Enter
     /// opens the selected hit only when the two agree.
     pub vault_searched_query: Option<String>,
+    /// A search was asked for while the folder was still unread.
+    vault_waits: bool,
     pub vault_results: Vec<crate::vault_search::VaultHit>,
     /// Matching files and matches in them, including those past the cap on
     /// `vault_results`.
@@ -467,6 +471,11 @@ pub struct App {
     pending_refresh: Option<RefreshTracker>,
     pending_refresh_file: Option<PendingRefreshFile>,
     pending_refresh_workspace: Option<PendingRefreshWorkspace>,
+    /// The scan of the open folder that is still running.
+    pending_folder_scan: Option<PendingFolderScan>,
+    folder_scan_seq: u64,
+    /// How long opening a folder waits for its files; tests change it.
+    scan_grace: std::time::Duration,
     pending_refresh_full_mindmap_workspace: Option<PendingFullMindmapWorkspaceLoad>,
     pending_clipboard_copy: Option<String>,
     /// Persistent neutral progress feedback for the active Full Mindmap
@@ -856,6 +865,7 @@ impl Default for App {
             vault_open: false,
             vault_query: String::new(),
             vault_searched_query: None,
+            vault_waits: false,
             vault_results: Vec::new(),
             vault_file_count: 0,
             vault_match_count: 0,
@@ -914,6 +924,14 @@ impl Default for App {
             pending_refresh: None,
             pending_refresh_file: None,
             pending_refresh_workspace: None,
+            pending_folder_scan: None,
+            folder_scan_seq: 0,
+            // A test's folder is always there at once, on a busy machine too.
+            scan_grace: if cfg!(test) {
+                std::time::Duration::from_secs(60)
+            } else {
+                folder_scan::SCAN_GRACE
+            },
             pending_refresh_full_mindmap_workspace: None,
             pending_clipboard_copy: None,
             full_mindmap_progress: None,
@@ -1495,9 +1513,10 @@ impl App {
         if self.view_mode == ViewMode::Raw || self.editor.is_some() {
             self.leave_source_view();
         }
+        let mut folder = Task::none();
         if self.workspace.is_none() {
             if let Some(parent) = path.parent().map(PathBuf::from) {
-                self.set_workspace(parent, false);
+                folder = self.show_folder(parent, false, false);
             }
         }
         // Ordinary navigation shows the file in the active tab (or a new
@@ -1595,6 +1614,7 @@ impl App {
         } else {
             Task::none()
         };
+        fetches.push(folder);
         fetches.push(prime);
         fetches.push(recovered);
         fetches.push(keep_place);
@@ -1688,6 +1708,8 @@ impl App {
     fn begin_workspace_epoch(&mut self) {
         self.workspace_epoch = self.workspace_epoch.wrapping_add(1);
         self.sidebar_folder_scans.clear();
+        // The tree is newer than what a scan still running will bring.
+        self.pending_folder_scan = None;
     }
 
     /// Give each expanded folder the workspace-wide budget stopped at its own
@@ -1776,6 +1798,11 @@ impl App {
         open_sidebar: bool,
     ) {
         self.replace_workspace_snapshot(path, snapshot);
+        self.settle_opened_workspace(open_sidebar);
+    }
+
+    /// The tree of a folder just opened: only its root is unfolded.
+    fn settle_opened_workspace(&mut self, open_sidebar: bool) {
         self.expanded.clear();
         if let Some(tree) = &self.workspace_tree {
             self.expanded.insert(tree.path.clone());
@@ -2042,34 +2069,7 @@ impl App {
                 exit_after_refresh,
             )
         } else {
-            self.load_workspace(path, true, open_sidebar);
-            Task::none()
-        }
-    }
-
-    fn set_workspace(&mut self, path: PathBuf, open_sidebar: bool) {
-        self.load_workspace(path, open_sidebar, open_sidebar);
-    }
-
-    /// Index `path` and show it as the workspace. A folder opened on purpose
-    /// (`remember`, not a file's implied parent) joins the recent folders.
-    fn load_workspace(&mut self, path: PathBuf, remember: bool, open_sidebar: bool) {
-        let path = canonicalize_existing_path(path);
-        match tree::build_workspace(&path, self.show_hidden) {
-            Ok(snapshot) => {
-                if remember {
-                    self.remember_recent_folder(&path);
-                }
-                self.apply_workspace_snapshot(path, snapshot, open_sidebar)
-            }
-            Err(error) => {
-                let message = format!("Couldn't index {}: {error}", path.display());
-                if let Some(full) = self.full_mindmap.as_mut() {
-                    full.load_error = Some(message);
-                } else {
-                    self.set_error_for(message, path);
-                }
-            }
+            self.show_folder(path, true, open_sidebar)
         }
     }
 
@@ -4548,6 +4548,7 @@ impl App {
                 file_finder_overlay(
                     &self.overlay_query,
                     files,
+                    self.folder_unread(),
                     self.overlay_selected,
                     |path| self.reading_log.resume(path),
                     pal,

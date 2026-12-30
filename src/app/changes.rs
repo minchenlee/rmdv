@@ -498,7 +498,10 @@ impl App {
     /// The tree must stay as it is for now: another scan brings a new one, a
     /// name is being typed in it, or the mind map shows it.
     fn tree_is_held(&self) -> bool {
-        self.full_mindmap.is_some() || self.pending_refresh.is_some() || self.tree_rename.is_some()
+        self.full_mindmap.is_some()
+            || self.pending_refresh.is_some()
+            || self.pending_folder_scan.is_some()
+            || self.tree_rename.is_some()
     }
 
     fn scan_folder(&mut self) -> Option<Task<Message>> {
