@@ -351,6 +351,19 @@ impl Rich {
         start..end
     }
 
+    /// Puts the formula `source` in the place of the one at `range`.
+    pub(super) fn set_formula(&mut self, range: Range<usize>, source: Arc<str>, shown: &str) {
+        let marks = self.runs().find(|(r, _)| *r == range).map(|(_, m)| Marks {
+            math: Some(source),
+            ..m.clone()
+        });
+        if let Some(marks) = marks {
+            let at = range.start;
+            self.remove(range);
+            self.insert(at, shown, marks);
+        }
+    }
+
     /// Where an edit of `range` takes place: all of a formula it touches, and
     /// next to the one it is inside of.
     pub fn off_formulas(&self, range: Range<usize>) -> Range<usize> {

@@ -263,6 +263,8 @@ pub struct Shaped {
     pub line_starts: Vec<usize>,
     /// The gaps beside inline code, in shown order.
     pub pads: Vec<Pad>,
+    /// The formulas, in order.
+    pub formulas: Vec<FormulaSpan>,
     /// Buffer lines kept from the previous shaping (code rows).
     pub reused: usize,
     /// Code rows: each buffer line's signature (`code_line_sig`).
@@ -362,6 +364,14 @@ pub struct Pad {
     pub join: bool,
 }
 
+/// A formula: its bytes in the row and in the shown text, which differ. No
+/// place inside it is a caret's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FormulaSpan {
+    pub row: Range<usize>,
+    pub shown: Range<usize>,
+}
+
 /// The gap character: a figure space does not break a line.
 pub const PAD_CHAR: char = '\u{2007}';
 const PAD_LEN: usize = PAD_CHAR.len_utf8();
@@ -388,7 +398,24 @@ impl Shaped {
                 break;
             }
         }
-        shown - gaps
+        // What stands in the row for the formulas before.
+        let mut row_less = 0;
+        for f in self.formulas.iter().take_while(|f| f.shown.start < shown) {
+            if shown < f.shown.end {
+                let first = shown - f.shown.start < f.shown.end - shown;
+                return if first { f.row.start } else { f.row.end };
+            }
+            gaps += f.shown.len();
+            row_less += f.row.len();
+        }
+        shown + row_less - gaps
+    }
+
+    /// The formula that `index` in buffer line `line` is inside of.
+    pub fn formula_inside(&self, line: usize, index: usize) -> Option<&FormulaSpan> {
+        let s = self.shown_abs(line, index);
+        let inside = |f: &&FormulaSpan| f.shown.start < s && s < f.shown.end;
+        self.formulas.iter().find(inside)
     }
 
     fn shown_abs(&self, line: usize, index: usize) -> usize {
@@ -430,6 +457,15 @@ impl Shaped {
     /// outside edge.
     fn shown_of(&self, byte: usize, inside: bool) -> usize {
         let mut s = byte;
+        let mut byte = byte;
+        for f in self.formulas.iter().take_while(|f| f.row.start < byte) {
+            if byte < f.row.end {
+                s -= byte - f.row.start;
+                byte = f.row.start;
+                break;
+            }
+            s = s + f.shown.len() - f.row.len();
+        }
         for p in &self.pads {
             if p.row < byte || (p.row == byte && (p.join || p.lead == inside)) {
                 s += PAD_LEN;
@@ -642,6 +678,7 @@ fn shape_table(
         links,
         line_starts: vec![0],
         pads: Vec::new(),
+        formulas: Vec::new(),
         reused,
         line_sigs: Vec::new(),
         cells,
@@ -839,6 +876,7 @@ fn shape_code(
         links: Vec::new(),
         line_starts,
         pads: Vec::new(),
+        formulas: Vec::new(),
         reused: head + tail,
         line_sigs: sigs,
         cells: Vec::new(),
@@ -884,6 +922,7 @@ pub fn shape(
     // (shown range, run index or None for a gap)
     let mut parts: Vec<(Range<usize>, Option<usize>)> = Vec::new();
     let mut pads = Vec::new();
+    let mut formulas = Vec::new();
     let mut line_starts = vec![0];
     let mut at = 0;
     let mut in_code = false;
@@ -928,6 +967,16 @@ pub fn shape(
             parts.push((s..shown.len(), Some(i - 1)));
         }
         let s = shown.len();
+        if let Some(f) = &st.math {
+            shown.push_str(&f.shown);
+            formulas.push(FormulaSpan {
+                row: at..at + len,
+                shown: s..shown.len(),
+            });
+            parts.push((s..shown.len(), Some(i)));
+            at += len;
+            continue;
+        }
         for (j, c) in text[at..at + len].char_indices() {
             if is_break(at + j) {
                 shown.push('\n');
@@ -981,7 +1030,15 @@ pub fn shape(
         let heading = matches!(role, TextRole::Heading(_));
         let own = bold.then(|| InlineStyle { bold, ..st.clone() });
         let st = own.as_ref().unwrap_or(st);
-        push_runs(part, heading, st, &base, style, &mut spans, &mut span_decos);
+        push_runs(
+            part,
+            heading,
+            st,
+            (&base, m),
+            style,
+            &mut spans,
+            &mut span_decos,
+        );
     }
     if spans.is_empty() {
         buffer.set_text(fs, "", &base, ct::Shaping::Advanced, None);
@@ -1008,6 +1065,7 @@ pub fn shape(
         links,
         line_starts,
         pads,
+        formulas,
         reused: 0,
         line_sigs: Vec::new(),
         cells: Vec::new(),
@@ -1031,6 +1089,7 @@ fn cell_sig(sp: &RowSpec, style: &SurfaceStyle) -> u64 {
         for (len, st) in runs {
             (len, st.bold, st.italic, st.strike, st.code, st.highlight).hash(&mut h);
             st.link.as_deref().hash(&mut h);
+            st.math.hash(&mut h);
         }
     }
     style.typ.body_size.to_bits().hash(&mut h);
@@ -1042,7 +1101,7 @@ fn push_runs<'a>(
     part: &'a str,
     heading: bool,
     st: &InlineStyle,
-    base: &ct::Attrs<'static>,
+    (base, m): (&ct::Attrs<'static>, ct::Metrics),
     style: &SurfaceStyle,
     spans: &mut Vec<(&'a str, ct::Attrs<'static>)>,
     decos: &mut Vec<SpanDeco>,
@@ -1073,6 +1132,21 @@ fn push_runs<'a>(
         underline: st.link.is_some(),
         strike: st.strike,
     };
+    if st.math.is_some() {
+        for (run, body) in render::math_runs(part) {
+            let family = if body { "Inter" } else { fonts::MATH_FAMILY };
+            let mut a = attrs(ct::Family::Name(family), false, decos.len());
+            if !body {
+                a = a.metrics(ct::Metrics::new(
+                    m.font_size * render::MATH_SCALE,
+                    m.line_height,
+                ));
+            }
+            spans.push((run, a));
+            decos.push(deco);
+        }
+        return;
+    }
     let mut push = |s: &'a str, family: &'static str, cjk: bool| {
         spans.push((s, attrs(ct::Family::Name(family), cjk, decos.len())));
         decos.push(deco);

@@ -1863,6 +1863,32 @@ impl Document {
         Some(self.apply_at(tx, Instant::now()))
     }
 
+    pub(super) fn table_set_formula(&mut self, source: Arc<str>, shown: &str) -> Option<Change> {
+        let tsel = self.table_selection?;
+        if source.contains('|') {
+            return None;
+        }
+        let i = self.index_of(tsel.node)?;
+        let mut node = self.nodes[i].clone();
+        let rows_len = node.table()?.rows.len();
+        let Kind::Table(table) = &mut node.kind else {
+            return None;
+        };
+        let at = tsel.anchor.min(tsel.head);
+        let cell = table.cell_mut(tsel.cell)?;
+        cell.set_formula(at..tsel.anchor.max(tsel.head), source, shown);
+        mark_table_row_dirty(&mut node.syntax, rows_len, tsel.cell.row);
+        node.dirty = true;
+        let mut tx = self.build(i..i + 1, vec![node], None, EditKind::Structure);
+        tx.after_table = Some(TableSelection::caret(
+            tsel.node,
+            tsel.cell,
+            at + shown.len(),
+        ));
+        self.pending = None;
+        Some(self.apply_at(tx, Instant::now()))
+    }
+
     pub(super) fn table_insert_links(&mut self, links: &[(String, String)]) -> Option<Change> {
         let tsel = self.table_selection?;
         if !tsel.is_collapsed() {

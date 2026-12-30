@@ -21,6 +21,16 @@ impl Format for Markdown {
         super::markdown_parse::refs(source)
     }
 
+    fn formula_tex<'a>(&self, source: &'a str) -> &'a str {
+        super::markdown_parse::tex_of(source).unwrap_or(source)
+    }
+
+    fn formula_with(&self, was: &str, tex: &str) -> Option<(String, String)> {
+        let source = super::markdown_parse::formula_with(was, tex)?;
+        let shown = super::markdown_parse::formula_text(&source)?;
+        Some((source, shown))
+    }
+
     fn write_node(&self, node: &Node) -> String {
         super::markdown_write::write_node(node)
     }

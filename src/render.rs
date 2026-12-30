@@ -1640,20 +1640,9 @@ fn push_math<'a>(
     ctx: &mut HlCtx<'_>,
 ) {
     let bg = whole_match(text, ctx);
-    // Runs: the math font, except the glyphs it draws for display math
-    // only (a radical that hangs below the line, `^` as an accent), which
-    // keep the body face.
-    let body_face = |c: char| matches!(c, '√' | '∛' | '∜' | '^');
-    let mut start = 0;
-    for (i, c) in shown.char_indices().chain([(shown.len(), ' ')]) {
-        let end_of_run = i == shown.len()
-            || (i > start && body_face(c) != shown[start..].starts_with(body_face));
-        if !end_of_run || i == start {
-            continue;
-        }
-        let run = &shown[start..i];
+    for (run, body) in math_runs(shown) {
         let mut s = make_span(run, pal, size, st, false, None, bg);
-        if !run.starts_with(body_face) {
+        if !body {
             let mut font = iced::Font::with_name(crate::fonts::MATH_FAMILY);
             if st.bold {
                 font.weight = iced::font::Weight::Bold;
@@ -1661,8 +1650,24 @@ fn push_math<'a>(
             s = s.font(font).size(size * MATH_SCALE);
         }
         out.push(s);
-        start = i;
     }
+}
+
+/// The runs of a formula shown in a line, and whether each is in the body
+/// face: the glyphs the math font draws for display math only (a radical
+/// that hangs below the line, `^` as an accent).
+pub(crate) fn math_runs(shown: &str) -> Vec<(&str, bool)> {
+    let body_face = |c: char| matches!(c, '√' | '∛' | '∜' | '^');
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (i, c) in shown.char_indices().chain([(shown.len(), ' ')]) {
+        let body = shown[start..].starts_with(body_face);
+        if i > start && (i == shown.len() || body_face(c) != body) {
+            out.push((&shown[start..i], body));
+            start = i;
+        }
+    }
+    out
 }
 
 /// Background of text that is shown in other characters than it is searched
@@ -1710,7 +1715,7 @@ fn push_script<'a>(
 const SCRIPT_SCALE: f32 = 0.75;
 
 /// Inline math's size against the body text.
-const MATH_SCALE: f32 = 1.08;
+pub(crate) const MATH_SCALE: f32 = 1.08;
 
 fn push_span<'a>(
     i: &'a Inline,

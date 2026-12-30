@@ -122,6 +122,17 @@ pub trait Format: Send + Sync + std::fmt::Debug {
         Refs::default()
     }
 
+    /// The TeX of a formula (`Marks::math`).
+    fn formula_tex<'a>(&self, source: &'a str) -> &'a str {
+        source
+    }
+
+    /// The formula `was` with other TeX, and how it shows. `None`: a line of
+    /// text cannot hold it.
+    fn formula_with(&self, _was: &str, _tex: &str) -> Option<(String, String)> {
+        None
+    }
+
     /// The source of a node whose `dirty` is true, including its own line
     /// end when its `raw` had one (a new node always has one). Uses
     /// `node.syntax` where it fits the node's role and path, else defaults.

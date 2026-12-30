@@ -679,7 +679,7 @@ fn link_by(kind: LinkType, written: &str) -> Option<LinkBy> {
 }
 
 /// The TeX of a formula written with its delimiters.
-fn tex_of(written: &str) -> Option<&str> {
+pub(super) fn tex_of(written: &str) -> Option<&str> {
     if let Some(body) = written.strip_prefix("\\(") {
         return body.strip_suffix("\\)").map(str::trim);
     }
@@ -699,6 +699,28 @@ pub(super) fn formula_text(written: &str) -> Option<String> {
         && !shown.ends_with(char::is_whitespace)
         && !shown.is_empty();
     whole.then_some(shown)
+}
+
+/// The formula `was` with the TeX `tex` in it. `None`: a line of text cannot
+/// hold it.
+pub(super) fn formula_with(was: &str, tex: &str) -> Option<String> {
+    let tex = tex.trim();
+    let written = if was.starts_with("\\(") {
+        format!("\\({tex}\\)")
+    } else {
+        format!("${tex}$")
+    };
+    let place = Place {
+        shape: Shape::Block {
+            item: false,
+            quote: false,
+        },
+        refs: None,
+    };
+    let (rich, _) = read_inline(&written, place, true)?;
+    let mut runs = rich.runs();
+    let one = runs.next()?.1.math.as_deref() == Some(&*written) && runs.next().is_none();
+    one.then_some(written)
 }
 
 /// `ev` with the text of its words changed by `f`.

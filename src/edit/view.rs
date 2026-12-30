@@ -131,6 +131,8 @@ pub enum Edit {
     /// Set the link of the target to a URL, or remove it (`None`). On a
     /// caret target the owner inserts the URL as linked text.
     SetLink(Option<String>),
+    /// Give the formula of the target other TeX; empty: remove it.
+    SetFormula(String),
     /// `⌥↑`: move the current unit up past its previous sibling.
     MoveUnitUp,
     /// `⌥↓`: move the current unit down past its next sibling.
@@ -166,6 +168,12 @@ pub enum Request {
     EditLink {
         target: Target,
         url: Option<Arc<str>>,
+    },
+    /// A double click on a formula: the owner asks for its TeX and answers
+    /// with [`Edit::SetFormula`] on `target`.
+    EditFormula {
+        target: Target,
+        tex: String,
     },
     /// ⌘C: the widget wrote plain text; owner stores internal fragment copy.
     Copy(Target),
@@ -1585,6 +1593,17 @@ fn motion_shaped(
     motion: ct::Motion,
 ) -> (usize, ct::Affinity, bool) {
     let pos = Pos { row: 0, byte };
+    // A formula is one step.
+    let fwd = matches!(motion, ct::Motion::Next | ct::Motion::NextWord);
+    let back = matches!(motion, ct::Motion::Previous | ct::Motion::PreviousWord);
+    for f in &shaped.formulas {
+        if fwd && f.row.start == byte {
+            return (f.row.end, ct::Affinity::Before, false);
+        }
+        if back && f.row.end == byte {
+            return (f.row.start, ct::Affinity::After, false);
+        }
+    }
     {
         let aff = resolve_aff(shaped, pos.byte, aff);
         let mut cursor = shaped.cursor_side(pos.byte, aff, inside);
@@ -1599,7 +1618,11 @@ fn motion_shaped(
             let Some((c, _)) = buffer.cursor_motion(fs, cursor, None, motion) else {
                 break;
             };
-            let byte = shaped.byte(c.line, c.index);
+            let byte = match shaped.formula_inside(c.line, c.index) {
+                Some(f) if fwd => f.row.end,
+                Some(f) if back => f.row.start,
+                _ => shaped.byte(c.line, c.index),
+            };
             let side = shaped.side(c.line, c.index).unwrap_or(false);
             out = (byte, c.affinity, side);
             if horizontal && byte == pos.byte && c != cursor {
@@ -2025,6 +2048,43 @@ impl Inner {
         )
     }
 
+    /// The formula under row-local point `local`: its bytes in the row and
+    /// its TeX.
+    fn formula_under(&self, i: usize, local: Point) -> Option<(Range<usize>, String)> {
+        let shaped = self.rows[i].shaped.as_ref()?;
+        let (shaped, start, local) = match shaped.cell_under(local) {
+            Some(c) => (
+                &c.shaped,
+                c.start,
+                local - Vector::new(c.origin.x, c.origin.y),
+            ),
+            None => (shaped, 0, local),
+        };
+        let at = shaped.buffer.layout_runs().find_map(|run| {
+            if local.y < run.line_top || local.y >= run.line_top + run.line_height {
+                return None;
+            }
+            (run.glyphs.iter())
+                .find(|g| local.x >= g.x && local.x < g.x + g.w)
+                .and_then(|g| {
+                    let s = shaped.line_starts.get(run.line_i)? + g.start;
+                    shaped.formulas.iter().find(|f| f.shown.contains(&s))
+                })
+        })?;
+        let range = at.row.start + start..at.row.end + start;
+        let RowContent::Text { runs, .. } = &self.rows[i].spec.content else {
+            return None;
+        };
+        let mut from = 0;
+        for (len, st) in runs {
+            if from == range.start {
+                return Some((range, st.math.as_ref()?.tex.clone()));
+            }
+            from += len;
+        }
+        None
+    }
+
     /// The link of the glyph under row-local point `local`, if any.
     fn link_at(&self, i: usize, local: Point) -> Option<Arc<str>> {
         let shaped = self.rows[i].shaped.as_ref()?;
@@ -2354,6 +2414,18 @@ impl Inner {
                 } else {
                     self.set_caret_aff(pos, aff, None);
                 }
+            }
+            2 if self.formula_under(pos.row, local).is_some() => {
+                let (range, tex) = self.formula_under(pos.row, local)?;
+                let at = |byte: usize| Pos { row: pos.row, byte };
+                self.set_caret_pos(Some(at(range.end)), Some(at(range.start)));
+                return Some(Request::EditFormula {
+                    target: Target::Range {
+                        start: self.text_pos(at(range.start)),
+                        end: self.text_pos(at(range.end)),
+                    },
+                    tex,
+                });
             }
             2 => {
                 self.granularity = Granularity::Word;

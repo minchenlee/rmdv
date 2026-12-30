@@ -2860,6 +2860,50 @@ impl Document {
         self.link_range(a, b, url)
     }
 
+    /// The formula the selection holds, and nothing else: its source.
+    fn selected_formula(&self) -> Option<Arc<str>> {
+        let (rich, range) = match (self.selection, self.table_selection) {
+            (Some(sel), _) => {
+                let (a, b) = self.ordered(sel);
+                let rich = self.node(a.node).filter(|_| a.node == b.node)?.rich()?;
+                (rich, a.byte..b.byte)
+            }
+            (None, Some(t)) => {
+                let cell = self.node(t.node)?.table()?.cell(t.cell)?;
+                (cell, t.anchor.min(t.head)..t.anchor.max(t.head))
+            }
+            _ => return None,
+        };
+        let (_, m) = rich.runs().find(|(r, _)| *r == range)?;
+        m.math.clone()
+    }
+
+    /// Gives the formula that is selected other TeX, without any its text
+    /// goes away. `None`: no formula is selected, or a line of text cannot
+    /// hold `tex`.
+    pub fn set_formula(&mut self, tex: &str) -> Option<Change> {
+        let was = self.selected_formula()?;
+        if tex.trim().is_empty() {
+            return self.delete(None);
+        }
+        let (source, shown) = self.format.formula_with(&was, tex)?;
+        if *source == *was {
+            return None;
+        }
+        let Some(sel) = self.selection else {
+            return self.table_set_formula(source.into(), &shown);
+        };
+        let (a, b) = self.ordered(sel);
+        let i = self.index_of(a.node)?;
+        let mut rich = self.nodes[i].rich()?.clone();
+        rich.set_formula(a.byte..b.byte, source.into(), &shown);
+        let new = with_rich(&self.nodes[i], rich);
+        let after = self.caret_at(a.node, a.byte + shown.len());
+        let tx = self.build(i..i + 1, vec![new], after, EditKind::Structure);
+        self.pending = None;
+        Some(self.apply_at(tx, Instant::now()))
+    }
+
     /// Removes the links in the selection, or the link at a collapsed
     /// caret.
     pub fn remove_link(&mut self) -> Option<Change> {

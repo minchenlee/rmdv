@@ -15,7 +15,7 @@ pub mod view;
 
 pub use changes::{ChangeMark, ChangePart};
 pub use rows::{
-    BlockKind, InlineStyle, Lead, Level, Marker, RowContent, RowKey, RowSpec, TextRole,
+    BlockKind, Formula, InlineStyle, Lead, Level, Marker, RowContent, RowKey, RowSpec, TextRole,
 };
 pub use surface::Surface;
 pub use text_layout::SurfaceStyle;
