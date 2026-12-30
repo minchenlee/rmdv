@@ -147,6 +147,8 @@ mod tests {
 
         let file = std::env::temp_dir().join(format!("rmdv 剪貼 {}.zip", std::process::id()));
         std::fs::write(&file, b"zip").unwrap();
+        // On Windows arboard adds the files to what is there.
+        board.clear().unwrap();
         board.set().file_list(&[&file]).unwrap();
         let files = clipboard_files();
         assert_eq!(files.len(), 1, "{files:?}");
