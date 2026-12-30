@@ -5,8 +5,9 @@ Stale after: 7 days
 Canonical repository: `~/Documents/GitHub/mdv`
 Expected branch / HEAD / PR: start new work from the live `origin/main`.
 Release in progress: `v0.14.1`. It is published once the tag and the GitHub
-release `v0.14.1` exist; check both. It holds smooth jumps and the swipe on the
-editable page (MDV-083, #164), diagram labels and PDFs without text (MDV-082
+release `v0.14.1` exist; check both. It holds the marks of other note apps on the
+editable page (MDV-081, #170), smooth jumps and the swipe there (MDV-083, #164
+and #171), diagram labels and PDFs without text (MDV-082
 and MDV-003, #161), text in zoomed SVG images (MDV-089, #165), and the fixes to
 `rmdv.exe` with the winget manifest (MDV-088, #160); notes:
 [`docs/releases/v0.14.1-release-notes.md`](docs/releases/v0.14.1-release-notes.md).
@@ -64,8 +65,10 @@ manual evidence before mutation.
 
 ### Verified now (2026-12-30)
 
-- #160, #161, #162, #164, #165 and #167 are merged; `Cargo.toml` version is
-  `0.14.1`.
+- #160, #161, #162, #164, #165, #167, #170 and #171 are in; `Cargo.toml`
+  version is `0.14.1`.
+- The owner tried the jumps, the swipe and the note-app marks in trial builds
+  on macOS.
 
 ### Not verified / follow-up
 

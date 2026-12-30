@@ -730,6 +730,14 @@ impl App {
             Message::TabRestorePending => self.apply_pending_tab_restore(),
             Message::HistoryGo(dir) => self.history_go(dir),
             Message::NativeSwipe(dir) => self.native_swipe(dir),
+            Message::NativeSwipeMoved(dir, amount, held) => {
+                self.swipe_moved(dir, amount, held, std::time::Instant::now());
+                Task::none()
+            }
+            Message::SwipeHintFrame(now) => {
+                self.swipe_hint_frame(now);
+                Task::none()
+            }
             Message::TabFileLoaded {
                 generation,
                 index,
