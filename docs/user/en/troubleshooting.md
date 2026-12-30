@@ -43,7 +43,7 @@ PDF and CSV files are read-only. For JSON, YAML, TOML and TeX, use the source vi
 
 ### A PDF is blank
 
-It is probably a scan, which has no text in it. On Windows, PDF files do not open at all.
+It is probably a scan, which has no text in it. If rmdv on Windows says that it needs `pdfium.dll`, [use the installer](install.md#windows) instead of the single `rmdv.exe`.
 
 ### The terminal does not find rmdv
 

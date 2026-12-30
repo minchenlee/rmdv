@@ -52,7 +52,7 @@ Some paragraphs, such as those with reference links, cannot be edited in place. 
 
 ## Images and files
 
-Type `/image` or `/file`, drop a file on the page, or choose **Insert Image…** from the right-click menu. A file from outside the note's folder is copied into `assets/` beside the note, and the note links to the copy. On macOS you can also paste an image.
+Type `/image` or `/file`, drop a file on the page, or choose **Insert Image…** from the right-click menu. A file from outside the note's folder is copied into `assets/` beside the note, and the note links to the copy. You can also paste an image, such as a screenshot, or files you copied in the file manager.
 
 ## Saving
 
