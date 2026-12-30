@@ -727,6 +727,7 @@ fn rich_app_outline_and_goto_lines_with_frontmatter() {
     assert_eq!(h.app.block_lines[0], 5);
     let (idx, spot) = h.app.spot_of_line(beta_line).unwrap();
     let _ = h.app.jump_to(idx, spot, Landing::Top);
+    h.app.end_slide();
     let beta = row_with(&h.app, "Beta");
     let (top, _) = rd(&h.app).view.row_extent(beta).unwrap();
     let scroll = rd(&h.app).view.scroll();

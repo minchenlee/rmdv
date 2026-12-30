@@ -408,6 +408,42 @@ fn a_swipe_armed_under_a_still_pointer_sees_what_is_under_it() {
     assert!(!pointer_ok(), "the table keeps its sideways scroll");
 }
 
+/// The page Markdown is edited on arms a swipe as the reader does.
+#[test]
+fn a_swipe_may_start_over_the_editable_page() {
+    use crate::native_swipe::{pointer_ok, set_pointer_ok};
+    if !crate::native_swipe::SUPPORTED {
+        return;
+    }
+    let cells = |text: &str| format!("|{}\n", format!(" {text} |").repeat(14));
+    // A reference link in a cell: the page draws this table as the reader does.
+    let table = cells("a wide column") + &cells("---") + &cells("some [words][r]").repeat(4);
+    let source = format!("First paragraph.\n\n{table}\nLast paragraph.\n\n[r]: b.md\n");
+    let mut app = App::default();
+    app.view_mode = ViewMode::Rendered;
+    app.source = source;
+    app.file = Some(PathBuf::from("/tmp/pointer-page.md"));
+    app.load_ast_from_source();
+    app.history.back.push(HistoryEntry {
+        path: PathBuf::from("/tmp/pointer-earlier.md"),
+        position: Default::default(),
+        mode: ViewMode::Rendered,
+    });
+    assert!(app.rich_shown());
+    let mut ui = PointerUi::new();
+    // The page builds the widgets of its drawn blocks once it has a size.
+    ui.move_to(&app, Point::new(640.0, 700.0));
+    let mut probe = HScrollProbe::new();
+    ui.operate(&app, &mut probe);
+    let table = *probe.rects().first().expect("the table scrolls sideways");
+
+    set_pointer_ok(false);
+    ui.move_to(&app, Point::new(table.center_x(), table.y - 30.0));
+    assert!(pointer_ok(), "over the text");
+    ui.move_to(&app, center(table));
+    assert!(!pointer_ok(), "over the wide table the table scrolls");
+}
+
 fn swipe_fixture(tag: &str) -> (App, PathBuf) {
     let dir = std::env::temp_dir().join(format!("rmdv-swipe-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

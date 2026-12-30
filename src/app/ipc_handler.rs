@@ -274,6 +274,10 @@ impl App {
                     .and_then(iced::window::screenshot)
                     .map(Message::ScreenshotCaptured);
                 defer_reply = true;
+                // After a goto: the page where it lands, not on the way.
+                if self.rich_shown() {
+                    self.end_slide();
+                }
                 Response::ok(id)
             }
             Cmd::Resize { width, height } => {

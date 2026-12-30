@@ -1518,10 +1518,15 @@ impl App {
                 surface = surface.pinned_selection(start, end);
             }
         }
-        let mut surface: Element<'_, Message> = container(surface)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
+        // The gate arms a two-finger swipe (macOS), as on the reader.
+        let gate = view::Gate::Reader {
+            swipe: self.reader_swipe_probe(),
+        };
+        let mut surface: Element<'_, Message> = view::WheelGate::new(
+            container(surface).width(Length::Fill).height(Length::Fill),
+            gate,
+        )
+        .into();
         if let Some(link) = &rd.link {
             surface = iced::widget::stack![surface, link_field(link, pal)].into();
         } else if let Some(menu) = &self.rich.lang {
@@ -4319,7 +4324,7 @@ impl App {
     /// The `ast` index of the block at the top of the surface (scroll spy).
     pub(super) fn rich_top_entry(&self) -> Option<usize> {
         let rd = self.rich.doc.as_ref()?;
-        let key = rd.view.row_at(rd.view.scroll() + SPY_SLACK)?;
+        let key = rd.view.row_at(rd.view.rest_scroll() + SPY_SLACK)?;
         let i = rd.doc.index_of(NodeId(key))?;
         let mut b = rd.group_of(i);
         // A block without entries (an empty paragraph): the one before.
@@ -4341,6 +4346,7 @@ impl App {
         // A fold opened for the target must be in the rows first.
         self.rich_after_update();
         self.smooth_scroll.stop();
+        crate::native_swipe::cut_momentum();
         let into = match (spot, self.ast.get(entry)) {
             (Spot::Line(at), Some((_, block))) => {
                 let source = self.block_source(entry);
@@ -4352,6 +4358,7 @@ impl App {
             return Task::none();
         };
         let Some(b) = rd.group_of_entry(entry) else {
+            self.end_slide();
             return Task::none();
         };
         let g = rd.groups[b];
@@ -4383,18 +4390,76 @@ impl App {
                 }
             }
         };
+        let jump = scroll_tasks::Jump {
+            block: self.ast[entry].0,
+            spot,
+            landing,
+        };
         let landing = match landing {
             Landing::Top => HeldAt::Top,
             Landing::Center => HeldAt::Center,
         };
-        rd.view.hold(key, held, landing);
+        self.rich_slide_to(key, held, landing, jump);
         Task::batch([self.checkpoint_active_tab(), self.update_outline_spy(true)])
+    }
+
+    /// Slides the surface to a spot of row `key` for `jump`: the last
+    /// stretch, after a cut close to a far target. It goes there at once
+    /// when jumps do not glide, and for a remembered place.
+    pub(super) fn rich_slide_to(
+        &mut self,
+        key: RowKey,
+        spot: HeldSpot,
+        landing: HeldAt,
+        jump: scroll_tasks::Jump,
+    ) {
+        let Some(rd) = self.rich.doc.as_ref() else {
+            return;
+        };
+        if !self.glides() || matches!(jump.spot, Spot::Part { .. }) {
+            rd.view.hold(key, spot, landing);
+            return;
+        }
+        let view_h = rd.view.viewport_height();
+        let reach = view_h * smooth_scroll::GLIDE_MAX_VIEWS;
+        if let Some(distance) = rd.view.slide_to(key, spot, landing, reach) {
+            self.smooth_scroll.slide(distance, view_h, jump);
+        }
+    }
+
+    /// One frame of a jump's slide on the surface.
+    pub(super) fn rich_slide_frame(
+        &mut self,
+        jump: scroll_tasks::Jump,
+        now: std::time::Instant,
+    ) -> Task<Message> {
+        let dy = self.smooth_scroll.step(now);
+        let left = (self.rich.doc.as_ref()).and_then(|rd| rd.view.slide_by(dy));
+        let Some(left) = left else {
+            // The reader scrolled, or the page was laid out anew.
+            self.smooth_scroll.stop();
+            return Task::none();
+        };
+        self.last_scroll_at = Some(std::time::Instant::now());
+        let _ = self.smooth_scroll.aim(jump, left);
+        if !self.smooth_scroll.is_active() {
+            self.end_slide();
+        }
+        Task::none()
+    }
+
+    /// Ends a glide; a jump under way on the surface lands at once.
+    pub(super) fn end_slide(&mut self) {
+        self.smooth_scroll.stop();
+        if let Some(rd) = self.rich.doc.as_ref() {
+            rd.view.land();
+        }
     }
 
     /// The place at the surface's top line, for [`App::place_now`].
     pub(super) fn rich_place(&self) -> Option<crate::reading_log::Place> {
         let rd = self.rich.doc.as_ref()?;
-        if rd.view.scroll() <= 0.0 {
+        if rd.view.rest_scroll() <= 0.0 {
             return None;
         }
         let (key, within) = rd.view.top_spot()?;
@@ -4419,14 +4484,14 @@ impl App {
         if max <= 0.0 {
             return 0.0;
         }
-        crate::tabs::normalize_position(rd.view.scroll() / max)
+        crate::tabs::normalize_position(rd.view.rest_scroll() / max)
     }
 
     /// The source line at the top of the surface.
     pub(super) fn rich_top_line(&self) -> Option<u32> {
         let rd = self.rich.doc.as_ref()?;
         let below = SPY_SLACK + 1.0;
-        let key = rd.view.row_at(rd.view.scroll() + below)?;
+        let key = rd.view.row_at(rd.view.rest_scroll() + below)?;
         let i = rd.doc.index_of(NodeId(key))?;
         let node = &rd.doc.nodes()[i];
         let into = match (node_text(node), rd.view.byte_at_top(key, below)) {
@@ -4436,7 +4501,7 @@ impl App {
             }
             _ => {
                 let (top, height) = rd.view.row_extent(key)?;
-                let share = (rd.view.scroll() + below - top) / height.max(1.0);
+                let share = (rd.view.rest_scroll() + below - top) / height.max(1.0);
                 (share.clamp(0.0, 0.99) * node_lines(node) as f32) as usize
             }
         };

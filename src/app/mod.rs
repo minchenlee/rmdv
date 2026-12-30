@@ -1565,7 +1565,7 @@ impl App {
         self.document_loaded(file_before.as_deref(), text_before);
         self.error = None;
         // A glide belongs to the document it started in.
-        self.smooth_scroll.stop();
+        self.end_slide();
         self.top_line = None;
         let keep_place = place.map_or_else(Task::none, |place| self.go_to_place(place));
         self.rebuild_matches();
