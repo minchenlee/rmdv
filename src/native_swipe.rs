@@ -15,7 +15,8 @@
 //!   reader's wheel gate), and
 //! - the gesture's first movement is horizontal.
 //!
-//! A completed swipe comes back through [`subscription`] as a [`Swipe`].
+//! The swipe comes back through [`subscription`] as [`SwipeEvent`]s: how far
+//! it has moved, for the pill that names where it goes, and that it counted.
 //! Other platforms keep the plain wheel; nothing here runs there.
 //!
 //! The same monitor ends a trackpad flick's momentum when the keyboard
@@ -38,6 +39,58 @@ pub const FORWARD: u8 = 2;
 pub enum Swipe {
     Back,
     Forward,
+}
+
+/// What the bridge reports of a swipe.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SwipeEvent {
+    /// It has moved `amount` of a page (0 to 1). Once the fingers lifted
+    /// (not `held`), the page moves on by itself.
+    Moved {
+        swipe: Swipe,
+        amount: f32,
+        held: bool,
+    },
+    /// The user completed it.
+    Completed(Swipe),
+}
+
+/// Reports not yet delivered. A movement replaces the one before it, so a
+/// busy app gets the latest one; a completed swipe is never lost.
+#[derive(Debug, Default)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+struct Reports(std::collections::VecDeque<SwipeEvent>);
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl Reports {
+    fn push(&mut self, event: SwipeEvent) {
+        if let (Some(last @ SwipeEvent::Moved { .. }), SwipeEvent::Moved { .. }) =
+            (self.0.back_mut(), event)
+        {
+            *last = event;
+        } else {
+            self.0.push_back(event);
+        }
+    }
+
+    fn take(&mut self) -> Option<SwipeEvent> {
+        self.0.pop_front()
+    }
+}
+
+/// How far a swipe has moved its way, from AppKit's signed amount (positive
+/// is Back).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn moved(swipe: Swipe, amount: f64) -> f32 {
+    let amount = match swipe {
+        Swipe::Back => amount,
+        Swipe::Forward => -amount,
+    };
+    if amount.is_finite() {
+        amount.clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    }
 }
 
 /// What the monitor does with a scroll event of a gesture it has not
@@ -138,7 +191,9 @@ pub fn decide(dx: f64, dy: f64, directions: u8, pointer_ok: bool) -> Decision {
 
 #[cfg(target_os = "macos")]
 mod imp {
-    use super::{armed, decide, momentum_passes, pointer_ok, Decision, Swipe};
+    use super::{
+        armed, decide, momentum_passes, moved, pointer_ok, Decision, Reports, Swipe, SwipeEvent,
+    };
     use block2::RcBlock;
     use futures::stream::{self, BoxStream};
     use futures::StreamExt;
@@ -148,38 +203,27 @@ mod imp {
     use objc2_app_kit::{NSEvent, NSEventMask, NSEventPhase, NSEventSwipeTrackingOptions};
     use std::cell::{Cell, RefCell};
     use std::ptr::NonNull;
-    use std::sync::atomic::{AtomicU8, Ordering};
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::{Mutex, OnceLock, PoisonError};
     use tokio::sync::mpsc::{self, Receiver, Sender};
-
-    const NONE: u8 = 0;
-    const BACK: u8 = 1;
-    const FORWARD: u8 = 2;
 
     struct Channel {
         wake: Sender<()>,
         receiver: Mutex<Option<Receiver<()>>>,
-        /// The last completed swipe not yet delivered.
-        pending: AtomicU8,
+        reports: Mutex<Reports>,
     }
 
     impl Channel {
-        fn send(&self, swipe: Swipe) {
-            let code = match swipe {
-                Swipe::Back => BACK,
-                Swipe::Forward => FORWARD,
-            };
-            self.pending.store(code, Ordering::Release);
-            // Capacity one: a single wake-up drains the pending swipe.
+        fn send(&self, event: SwipeEvent) {
+            let mut reports = self.reports.lock().unwrap_or_else(PoisonError::into_inner);
+            reports.push(event);
+            drop(reports);
+            // Capacity one: a single wake-up drains every report.
             let _ = self.wake.try_send(());
         }
 
-        fn take(&self) -> Option<Swipe> {
-            match self.pending.swap(NONE, Ordering::AcqRel) {
-                BACK => Some(Swipe::Back),
-                FORWARD => Some(Swipe::Forward),
-                _ => None,
-            }
+        fn take(&self) -> Option<SwipeEvent> {
+            let mut reports = self.reports.lock().unwrap_or_else(PoisonError::into_inner);
+            reports.take()
         }
     }
 
@@ -204,7 +248,7 @@ mod imp {
             Channel {
                 wake,
                 receiver: Mutex::new(Some(receiver)),
-                pending: AtomicU8::new(NONE),
+                reports: Mutex::default(),
             }
         });
         let block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
@@ -268,14 +312,22 @@ mod imp {
     }
 
     /// Hand the gesture to AppKit's swipe tracking. It reports `Ended` when
-    /// the user completed the swipe and `Cancelled` when it springs back.
+    /// the user completed the swipe and `Cancelled` when it springs back,
+    /// then goes on reporting until the movement has come to rest.
     fn track(event: &NSEvent, swipe: Swipe, channel: &'static Channel) {
-        let sent = Cell::new(false);
+        let lifted = Cell::new(false);
         let handler = RcBlock::new(
-            move |_amount: f64, phase: NSEventPhase, _complete: Bool, _stop: NonNull<Bool>| {
-                if phase == NSEventPhase::Ended && !sent.replace(true) {
-                    channel.send(swipe);
+            move |amount: f64, phase: NSEventPhase, complete: Bool, _stop: NonNull<Bool>| {
+                let ended = phase == NSEventPhase::Ended;
+                let lifts = ended || phase == NSEventPhase::Cancelled || complete.as_bool();
+                if lifts && !lifted.replace(true) && ended {
+                    channel.send(SwipeEvent::Completed(swipe));
                 }
+                channel.send(SwipeEvent::Moved {
+                    swipe,
+                    amount: moved(swipe, amount),
+                    held: !lifted.get(),
+                });
             },
         );
         // The direction locks to the first movement, and the amount stays
@@ -289,7 +341,7 @@ mod imp {
         );
     }
 
-    pub fn subscription() -> iced::Subscription<Swipe> {
+    pub fn subscription() -> iced::Subscription<SwipeEvent> {
         if CHANNEL.get().is_some() {
             iced::Subscription::run(events)
         } else {
@@ -297,17 +349,17 @@ mod imp {
         }
     }
 
-    fn events() -> BoxStream<'static, Swipe> {
+    fn events() -> BoxStream<'static, SwipeEvent> {
         let receiver = CHANNEL
             .get()
             .and_then(|channel| channel.receiver.lock().ok()?.take());
         match receiver {
             Some(receiver) => stream::unfold(receiver, |mut receiver| async {
                 loop {
-                    receiver.recv().await?;
-                    if let Some(swipe) = CHANNEL.get().and_then(Channel::take) {
-                        return Some((swipe, receiver));
+                    if let Some(event) = CHANNEL.get().and_then(Channel::take) {
+                        return Some((event, receiver));
                     }
+                    receiver.recv().await?;
                 }
             })
             .boxed(),
@@ -320,7 +372,7 @@ mod imp {
 mod imp {
     pub fn install() {}
 
-    pub fn subscription() -> iced::Subscription<super::Swipe> {
+    pub fn subscription() -> iced::Subscription<super::SwipeEvent> {
         iced::Subscription::none()
     }
 }
@@ -355,6 +407,33 @@ mod tests {
     use super::*;
 
     const BOTH: u8 = BACK | FORWARD;
+
+    #[test]
+    fn a_busy_app_gets_the_latest_movement_and_every_completed_swipe() {
+        let at = |amount| SwipeEvent::Moved {
+            swipe: Swipe::Back,
+            amount,
+            held: true,
+        };
+        let mut reports = Reports::default();
+        reports.push(at(0.1));
+        reports.push(at(0.2));
+        reports.push(SwipeEvent::Completed(Swipe::Back));
+        reports.push(at(0.6));
+        reports.push(at(1.0));
+        let taken: Vec<_> = std::iter::from_fn(|| reports.take()).collect();
+        let done = SwipeEvent::Completed(Swipe::Back);
+        assert_eq!(taken, [at(0.2), done, at(1.0)]);
+    }
+
+    #[test]
+    fn a_swipe_moves_its_own_way_only() {
+        assert_eq!(moved(Swipe::Back, 0.5), 0.5);
+        assert_eq!(moved(Swipe::Forward, -0.5), 0.5);
+        assert_eq!(moved(Swipe::Forward, 0.5), 0.0);
+        assert_eq!(moved(Swipe::Back, 1.5), 1.0);
+        assert_eq!(moved(Swipe::Back, f64::NAN), 0.0);
+    }
 
     #[test]
     fn a_horizontal_start_swipes_the_way_the_fingers_move() {

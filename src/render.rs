@@ -1836,12 +1836,17 @@ pub fn collect_callout_keys(b: &Block, out: &mut Vec<BlockId>) {
 
 /// The accent of a callout kind (Obsidian's families).
 fn callout_color(kind: &str, pal: &Palette) -> iced::Color {
+    callout_accent(callout_glyph(kind), pal)
+}
+
+/// The accent of the callouts that `icon` stands for.
+pub(crate) fn callout_accent(icon: char, pal: &Palette) -> iced::Color {
     let dark = pal.is_dark();
     let c = |on_light: u32, on_dark: u32| {
         let rgb = if dark { on_dark } else { on_light };
         iced::Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
     };
-    match callout_glyph(kind) {
+    match icon {
         ic::LIGHTBULB | ic::CHECK => c(0x1a6b32, 0x5fc27e),
         ic::ALERT | ic::HELP => c(0x855300, 0xe5a84b),
         ic::ZAP | ic::BUG => c(0xb32738, 0xf7989d),
@@ -1853,7 +1858,7 @@ fn callout_color(kind: &str, pal: &Palette) -> iced::Color {
 
 /// The icon beside a callout's title. It names the kind without relying on
 /// color alone.
-fn callout_glyph(kind: &str) -> char {
+pub(crate) fn callout_glyph(kind: &str) -> char {
     match kind {
         "tip" | "hint" | "important" => ic::LIGHTBULB,
         "success" | "check" | "done" => ic::CHECK,
@@ -1864,6 +1869,29 @@ fn callout_glyph(kind: &str) -> char {
         "example" => ic::LIST,
         "quote" | "cite" | "aside" | "details" => ic::QUOTE,
         _ => ic::INFO,
+    }
+}
+
+/// A callout's box: its padding, the gap between its parts, and between its
+/// icon and its title.
+pub(crate) const CALLOUT_PADDING: Padding = Padding {
+    top: 12.0,
+    right: 16.0,
+    bottom: 12.0,
+    left: 16.0,
+};
+pub(crate) const CALLOUT_GAP: f32 = 6.0;
+pub(crate) const CALLOUT_ICON_GAP: f32 = 8.0;
+
+pub(crate) fn callout_fill(accent: iced::Color) -> iced::Color {
+    iced::Color { a: 0.07, ..accent }
+}
+
+pub(crate) fn callout_border(accent: iced::Color) -> iced::Border {
+    iced::Border {
+        color: iced::Color { a: 0.22, ..accent },
+        width: 1.0,
+        radius: crate::theme::radius::MD.into(),
     }
 }
 
@@ -1924,7 +1952,9 @@ fn render_callout<'a>(
         "details" => Some("Details".to_string()),
         k => Some(crate::compat::callout_default_title(k)),
     };
-    let mut head = Row::new().spacing(8).align_y(iced::Alignment::Center);
+    let mut head = Row::new()
+        .spacing(CALLOUT_ICON_GAP)
+        .align_y(iced::Alignment::Center);
     if fold.is_some() {
         let glyph = if folded {
             crate::icon::ic::CHEVRON_RIGHT
@@ -1954,7 +1984,7 @@ fn render_callout<'a>(
             ..iced::Font::with_name("Inter")
         }));
     }
-    let mut col = Column::new().spacing(6);
+    let mut col = Column::new().spacing(CALLOUT_GAP);
     if has_title || fold.is_some() {
         let head: Element<'a, Message> = if fold.is_some() && img.toggled.is_some() {
             // A layer over the whole row, title text included, takes the
@@ -1973,20 +2003,11 @@ fn render_callout<'a>(
     }
     let pal_c = *pal;
     container(col)
-        .padding(Padding {
-            top: 12.0,
-            right: 16.0,
-            bottom: 12.0,
-            left: 16.0,
-        })
+        .padding(CALLOUT_PADDING)
         .width(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(iced::Color { a: 0.07, ..accent }.into()),
-            border: iced::Border {
-                color: iced::Color { a: 0.22, ..accent },
-                width: 1.0,
-                radius: crate::theme::radius::MD.into(),
-            },
+            background: Some(callout_fill(accent).into()),
+            border: callout_border(accent),
             text_color: Some(pal_c.fg),
             ..Default::default()
         })

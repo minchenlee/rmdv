@@ -474,6 +474,11 @@ pub enum Message {
     MindmapNativePinch(f32),
     /// A completed two-finger swipe from the macOS bridge: Back or Forward.
     NativeSwipe(HistoryDir),
+    /// A two-finger swipe under way: how much of a page it has moved, and
+    /// whether the fingers are still down.
+    NativeSwipeMoved(HistoryDir, f32, bool),
+    /// A frame while the swipe's pill leaves.
+    SwipeHintFrame(std::time::Instant),
     /// A mind map zoom button (Fit, −, +) or the `0` key (Actual Size). It drives the canvas on
     /// screen (the document mind map or Full Mindmap).
     MindmapZoom(crate::mindmap::ZoomCommand),

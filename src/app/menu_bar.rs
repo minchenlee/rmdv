@@ -69,6 +69,8 @@ impl Message {
                 | Message::LinkPreviewDue(_)
                 | Message::LinkPreviewReady(..)
                 | Message::SmoothScrollFrame(_)
+                | Message::NativeSwipeMoved(..)
+                | Message::SwipeHintFrame(_)
                 | Message::OutlineHovered(_)
                 | Message::ReaderScrollbarHover(_)
                 | Message::HeadingHoverEnter(_)

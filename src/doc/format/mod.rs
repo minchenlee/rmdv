@@ -4,6 +4,7 @@
 mod markdown;
 mod markdown_parse;
 mod markdown_spell;
+mod markdown_tokens;
 mod markdown_trace;
 mod markdown_write;
 
@@ -11,7 +12,7 @@ pub use markdown::Markdown;
 
 use std::ops::Range;
 
-use super::model::{Container, Ids, Node, NodeId};
+use super::model::{CalloutBox, Container, Ids, Node, NodeId};
 use super::rich::MarkKind;
 
 /// The result of parsing a file.
@@ -59,11 +60,13 @@ pub enum BlockChange {
     Rule,
     /// A fenced code block (triggered by `` ``` `` + Space).
     Code,
+    /// The title of a callout, on the first line of a quote.
+    Callout,
 }
 
 /// Typed syntax that turns into structure (spec 6.4). Triggers are ASCII;
 /// full-width forms of the characters match too.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[derive(Clone, Copy, Debug)]
 pub enum InputRule {
     /// The whole text before the caret of a plain paragraph equals
     /// `trigger` (the trigger ends with the character just typed).
@@ -77,8 +80,23 @@ pub enum InputRule {
         close: &'static str,
         mark: MarkKind,
     },
+    /// The whole text before the caret, on the first line of a quote, is the
+    /// marker of a callout (`[!note]`).
+    Callout(fn(&str) -> Option<CalloutBox>),
     /// `[text](url)`, with the `)` just typed.
     Link,
+    /// Syntax that shows as other text (`[[Note]]`, `:smile:`), found in a
+    /// text by the format with its last character just typed, at the caret.
+    Token(fn(&str, usize) -> Option<Typed>),
+}
+
+/// A piece of typed syntax and what it turns into.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Typed {
+    /// Byte where it starts.
+    pub start: usize,
+    pub text: String,
+    pub link: Option<String>,
 }
 
 /// A file format: parse, write dirty nodes, keep separators, and the input
@@ -115,6 +133,19 @@ pub trait Format: Send + Sync + std::fmt::Debug {
     /// A line right after `a` can join it (paragraph text, a lazy item
     /// line). A heading ends at its line, so text in its gap is safe.
     fn continues(&self, a: &Node) -> bool;
+
+    /// `node` starts a block of its own right after a line of text, with no
+    /// blank line between them, where other text of its role would not.
+    fn interrupts(&self, _node: &Node) -> bool {
+        false
+    }
+
+    /// `a` and `b`, with nothing between them, are read as these two leaves.
+    /// Asked for the title of a callout and the leaf after it, which can be
+    /// lines of one paragraph.
+    fn reads_apart(&self, _a: &Node, _b: &Node) -> bool {
+        true
+    }
 
     /// `a` and `b` are items of two lists that a parse would read as one,
     /// whatever gap is between them.

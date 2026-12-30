@@ -1,6 +1,6 @@
 # MDV-003 — Explain image-only PDF results
 
-State: submitted
+State: completed
 Owner / accountable lead: unassigned
 Active writer: none
 Created: 2026-07-18

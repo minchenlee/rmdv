@@ -1,8 +1,8 @@
 //! Running the format's input rules after typing (spec 6.4). The rules
 //! are data from the format; this engine knows no syntax of its own.
 
-use super::format::{BlockChange, InputRule};
-use super::model::{Kind, Node, Role};
+use super::format::{BlockChange, InputRule, Typed};
+use super::model::{CalloutBox, Container, Kind, Node, Role};
 use super::rich::{Delim, MarkKind, Rich};
 
 /// The ASCII character a full-width character stands for, so Markdown
@@ -27,6 +27,8 @@ pub(crate) struct Fired {
     pub(crate) caret: usize,
     /// A block rule: the shape the node becomes.
     pub(crate) block: Option<BlockChange>,
+    /// With `BlockChange::Callout`: its marker.
+    pub(crate) callout: Option<CalloutBox>,
     /// An inline rule: the mark that typing after the caret must not get.
     pub(crate) ended: Option<MarkKind>,
     pub(crate) link_ended: bool,
@@ -34,13 +36,28 @@ pub(crate) struct Fired {
 
 /// Tries every rule on `node` with the caret at `caret` (just after the
 /// typed character). The first rule that matches wins.
-pub(crate) fn run(rules: &[InputRule], node: &Node, caret: usize) -> Option<Fired> {
+///
+/// `first`: the leaf starts the container it is in.
+pub(crate) fn run(rules: &[InputRule], node: &Node, first: bool, caret: usize) -> Option<Fired> {
     let Kind::Text { role, rich } = &node.kind else {
         return None;
     };
     let text = rich.text();
     if caret == 0 || caret > text.len() || !text.is_char_boundary(caret) {
         return None;
+    }
+    // `[!note]` is a title already: the space typed after it is its own.
+    if node.syntax.callout.is_some() && text.starts_with(' ') && caret == 1 {
+        let mut rich = rich.clone();
+        rich.remove(0..1);
+        return Some(Fired {
+            rich,
+            caret: 0,
+            block: None,
+            callout: None,
+            ended: None,
+            link_ended: false,
+        });
     }
     // (byte index, ASCII form) of every character before the caret.
     let head: Vec<(usize, char)> = text[..caret]
@@ -77,6 +94,7 @@ pub(crate) fn run(rules: &[InputRule], node: &Node, caret: usize) -> Option<Fire
                         rich,
                         caret: 0,
                         block: Some(to),
+                        callout: None,
                         ended: None,
                         link_ended: false,
                     })
@@ -87,7 +105,27 @@ pub(crate) fn run(rules: &[InputRule], node: &Node, caret: usize) -> Option<Fire
             InputRule::Inline { open, close, mark } => {
                 inline(rich, &head, caret, open, close, mark)
             }
+            InputRule::Callout(read) => {
+                let quote = matches!(node.path.last(), Some(Container::Quote { .. }));
+                let plain = *role == Role::Paragraph && rich.all(0..caret, |m| !m.code);
+                let head: String = head.iter().map(|h| h.1).collect();
+                read(&head)
+                    .filter(|_| quote && plain && first && node.syntax.callout.is_none())
+                    .map(|callout| {
+                        let mut rich = rich.clone();
+                        rich.remove(0..caret);
+                        Fired {
+                            rich,
+                            caret: 0,
+                            block: Some(BlockChange::Callout),
+                            callout: Some(callout),
+                            ended: None,
+                            link_ended: false,
+                        }
+                    })
+            }
             InputRule::Link => link(rich, &head, caret),
+            InputRule::Token(find) => token(rich, find, caret),
         };
         if fired.is_some() {
             return fired;
@@ -108,11 +146,12 @@ pub(super) fn run_inline(rules: &[InputRule], rich: &Rich, caret: usize) -> Opti
         .collect();
     for rule in rules {
         let fired = match *rule {
-            InputRule::Block { .. } => None,
+            InputRule::Block { .. } | InputRule::Callout(_) => None,
             InputRule::Inline { open, close, mark } => {
                 inline(rich, &head, caret, open, close, mark)
             }
             InputRule::Link => link(rich, &head, caret),
+            InputRule::Token(find) => token(rich, find, caret),
         };
         if fired.is_some() {
             return fired;
@@ -188,6 +227,7 @@ fn inline(
         rich,
         caret: end,
         block: None,
+        callout: None,
         ended: Some(mark),
         link_ended: false,
     })
@@ -240,8 +280,37 @@ fn link(rich: &Rich, head: &[(usize, char)], caret: usize) -> Option<Fired> {
         rich,
         caret: end,
         block: None,
+        callout: None,
         ended: None,
         link_ended: true,
+    })
+}
+
+/// Syntax that shows as other text, in plain text with no style changes.
+fn token(rich: &Rich, find: fn(&str, usize) -> Option<Typed>, caret: usize) -> Option<Fired> {
+    let Typed { start, text, link } = find(rich.text(), caret)?;
+    let marks = rich.slice(start..caret);
+    let mut marks = marks.runs().map(|r| r.1);
+    let mut m = marks.next()?.clone();
+    if marks.next().is_some() || m.code || m.link.is_some() {
+        return None;
+    }
+    let inside = |b: usize| (start..caret).contains(&b);
+    if rich.breaks().iter().any(|&b| inside(b)) || rich.hard_breaks().iter().any(|h| inside(h.0)) {
+        return None;
+    }
+    let link_ended = link.is_some();
+    m.link = link.map(Into::into);
+    let mut rich = rich.clone();
+    rich.remove(start..caret);
+    rich.insert(start, &text, m);
+    Some(Fired {
+        rich,
+        caret: start + text.len(),
+        block: None,
+        callout: None,
+        ended: None,
+        link_ended,
     })
 }
 

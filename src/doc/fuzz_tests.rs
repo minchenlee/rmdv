@@ -80,10 +80,14 @@ fn rich_fuzz_fidelity_one_keystroke_changes_one_character() {
                 // The character may make syntax of what was text next to
                 // it (`*x*`): one or two backslashes may come with it.
                 // `~a~` must become `x~~a~~`.
-                let extra = ['\\', '~'];
+                // What is no footnote any more needs a blank line before it.
+                let note = n.raw().starts_with("[^");
+                let extra = ['\\', '~', if note { '\n' } else { '~' }];
                 let (was_plain, now_plain) = (was.replace(extra, ""), now.replace(extra, ""));
                 let slashes = now.matches(extra).count() - was.matches(extra).count();
-                let ok = slashes <= 2 && diff(&was_plain, &now_plain) == ("", "x");
+                // A link named by its target gets a text of its own.
+                let named = was.is_empty() && now.starts_with('|') && now.contains('x');
+                let ok = named || slashes <= 2 && diff(&was_plain, &now_plain) == ("", "x");
                 if !ok {
                     bad.push(format!("{name}: {was:?} -> {now:?}"));
                 }
@@ -190,6 +194,12 @@ const TYPED: &[&str] = &[
     "[[Note]]",
     "[^1]",
     "[!NOTE]",
+    "[[Note|a name]]",
+    "==marked==",
+    "==",
+    ":smile:",
+    "H~2~O",
+    "[^1]: a note",
     "<b>",
     "<!-- ",
     "&amp;",
@@ -234,6 +244,7 @@ const PASTED: &[&str] = &[
 ];
 
 const MARKS: &[MarkKind] = &[
+    MarkKind::Highlight,
     MarkKind::Bold,
     MarkKind::Italic,
     MarkKind::Strike,
@@ -551,8 +562,11 @@ fn rich_block(d: &mut Document, id: NodeId, s: Step) -> String {
 fn look(r: &Rich) -> Vec<(char, u8, String)> {
     let mut out: Vec<(char, u8, String)> = Vec::new();
     for (range, m) in r.runs() {
-        let style =
-            m.bold as u8 | (m.italic as u8) << 1 | (m.strike as u8) << 2 | (m.code as u8) << 3;
+        let style = m.bold as u8
+            | (m.italic as u8) << 1
+            | (m.strike as u8) << 2
+            | (m.code as u8) << 3
+            | (m.highlight as u8) << 4;
         let link = m.link.as_deref().unwrap_or_default();
         for c in r.text()[range].chars() {
             match c {
@@ -603,12 +617,16 @@ fn view(d: &Document, numbered: &mut bool) -> Vec<String> {
     let mut last: Option<(usize, &Node)> = None;
     for (i, n) in d.nodes().iter().enumerate() {
         let starts_item = d.item_markers(i).last().is_some_and(Option::is_some);
-        if !starts_item && n.role() == Some(Role::Paragraph) && look(n.rich().unwrap()).is_empty() {
+        if !starts_item
+            && n.callout().is_none()
+            && n.role() == Some(Role::Paragraph)
+            && look(n.rich().unwrap()).is_empty()
+        {
             continue; // Writes nothing.
         }
         let mut place = String::new();
         let mut path = n.path();
-        if n.rich().is_some_and(|r| look(r).is_empty()) {
+        if n.callout().is_none() && n.rich().is_some_and(|r| look(r).is_empty()) {
             // An empty quote in an item is written as an empty item.
             while path.len() > 1 && matches!(path.last(), Some(Container::Quote { .. })) {
                 path = &path[..path.len() - 1];
@@ -659,7 +677,8 @@ fn view(d: &Document, numbered: &mut bool) -> Vec<String> {
             Kind::Text { role, rich } => {
                 let empty = look(rich).is_empty();
                 let task = n.task().filter(|_| !empty);
-                format!("{role:?} {task:?} {}", show(rich))
+                let callout = n.callout().map_or(String::new(), |c| format!("[!{c}] "));
+                format!("{role:?} {task:?} {callout}{}", show(rich))
             }
             Kind::Table(t) => {
                 let rows: Vec<Vec<String>> = std::iter::once(&t.head)
@@ -749,6 +768,9 @@ fn session(start: &str, steps: &[Step]) -> Result<(), (&'static str, String)> {
                         return Err(("caret outside the text", format!("{p:?}")));
                     }
                 }
+            }
+            if now.contains("![[") {
+                continue; // Typed, an embed is text until the file is read.
             }
             let mut numbered = true;
             let model = view(&d, &mut numbered);
@@ -850,6 +872,10 @@ const SMALL: &[&str] = &[
     "win\r\nline\r\n\r\n- a\r\n- b\r\n\r\nend\r\n",
     "* a\n\n* b\n\n  c\n\n      code\n\n---\n\n+ d\n",
     "中文**粗體**，「引號」*斜體*。\n\n第二段\n",
+    "> [!NOTE] A title\n> the *text*\n> goes on\n>\n> - item\n\nafter\n",
+    "- a\n\n  > [!tip]\n  > text\n\n> [!warning]\n>\n> apart\n> > [!x]Tight\n",
+    "See [[Note]], [[Dir/B#c|b]] and ==mark== :smile: H~2~O[^1].\n\n[^1]: The *note*.\n[^b]: Two\n",
+    "| [[A\\|b]] | ==x== |\n|---|---|\n| :+1: | [^1] |\n",
 ];
 
 fn rounds(default: u64) -> u64 {

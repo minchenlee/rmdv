@@ -456,6 +456,7 @@ mod tests {
             key: 2,
             levels: Vec::new(),
             lead: Lead::Block,
+            title: None,
             content: RowContent::Text {
                 role: TextRole::Table { cols: 2 },
                 text: "a\tb\tone\t1\ttwo\t2".into(),

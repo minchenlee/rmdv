@@ -68,6 +68,50 @@
     <p>What each version brings, newest first.</p>
   </header>
 
+  <section class="release" id="v0.14.1">
+    <div class="release-meta">
+      <a href="#v0.14.1">v0.14.1</a>
+      <time datetime="2026-12-30">30 December 2026</time>
+    </div>
+    <div class="release-body">
+      <h2>Notes from Obsidian and Notion look right</h2>
+      <p>Callouts, <code>[[wikilinks]]</code>, highlights, footnotes and toggles now show as they should in the page you edit, and what you do not touch is saved exactly as it was.</p>
+      <p>Go to a heading, a search match or a change, and the page slides there, so you see which way you moved. On a Mac, a two-finger swipe goes back and forward in Markdown files, and Back returns to the exact place you left.</p>
+      <p>Diagram labels and the text in SVG images no longer go missing, and a scanned PDF tells you why there is nothing to read. On Windows, rmdv starts without the Visual C++ runtime and without a black window beside it.</p>
+      <figure class="shot">
+        <button class="shot-trigger" type="button" aria-label="View the screenshot of a note with callouts at full size">
+          <img class="themed-light" src="/assets/shot-notes-light-1x.webp" srcset="/assets/shot-notes-light-1x.webp 1x, /assets/shot-notes-light.webp 2x" alt="A note with callouts, wikilinks, highlights, a toggle, a formula and a footnote" loading="lazy" decoding="async" width="1280" height="800">
+          <img class="themed-dark" src="/assets/shot-notes-dark-1x.webp" srcset="/assets/shot-notes-dark-1x.webp 1x, /assets/shot-notes-dark.webp 2x" alt="A note with callouts, wikilinks, highlights, a toggle, a formula and a footnote" loading="lazy" decoding="async" width="1280" height="800">
+        </button>
+        <figcaption>Callouts, wikilinks, highlights and toggles in the page you edit.</figcaption>
+      </figure>
+      <details class="release-all" open>
+        <summary>All 14 changes</summary>
+        <h3>New</h3>
+        <ul>
+          <li>Callouts (<code>&gt; [!note]</code>) are boxes with an icon and a title. Edit them in place, or type <code>&gt; [!tip]</code> and a space to make one.</li>
+          <li><code>[[wikilinks]]</code>, <code>==highlights==</code>, <code>:emoji:</code>, <code>H~2~O</code> and footnotes show in the text and stay editable. Click a wikilink to open the note.</li>
+          <li><code>&lt;details&gt;</code> toggles and folding callouts open and close. Double-click to edit their source.</li>
+          <li><code>![[image.png]]</code> shows the picture, <code>%%comments%%</code> stay hidden, and math in <code>\[…\]</code> or a <code>math</code> block is drawn.</li>
+          <li>Going to a heading, a line, a search match or a change slides the last stretch. It follows “Smooth scrolling” in Settings and Reduce Motion.</li>
+          <li>On a Mac, a two-finger swipe goes back and forward in Markdown files too, and a label at the edge names where you are going.</li>
+          <li>A PDF without text, such as a scan, says so and offers to open it in your default app.</li>
+          <li>Install on a Mac with Homebrew: <code>brew install --cask minchenlee/tap/rmdv</code>.</li>
+        </ul>
+        <h3>Fixed</h3>
+        <ul>
+          <li>Back returns to the exact place, also when you left from just above a heading.</li>
+          <li>Graphviz and Mermaid labels are drawn whatever fonts your system has.</li>
+          <li>An SVG image keeps its text in the zoomed view.</li>
+          <li>rmdv on Windows no longer needs the Visual C++ runtime.</li>
+          <li>Starting rmdv on Windows no longer leaves a black console window open.</li>
+          <li><code>rmdv.exe</code> has its icon and shows its version.</li>
+        </ul>
+      </details>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.14.1">Full notes</a></p>
+    </div>
+  </section>
+
   <section class="release" id="v0.14.0">
     <div class="release-meta">
       <a href="#v0.14.0">v0.14.0</a>
@@ -92,7 +136,7 @@
         </button>
         <figcaption>The folder level of the Mindmap.</figcaption>
       </figure>
-      <details class="release-all" open>
+      <details class="release-all">
         <summary>All 21 changes</summary>
         <h3>New</h3>
         <ul>

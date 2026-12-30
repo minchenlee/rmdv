@@ -1915,12 +1915,14 @@ impl ParseState {
                 let (alt, width) = crate::compat::split_image_size(&alt);
                 self.push_image(url, alt.to_string(), link, width, offset);
             }
-            Frame::Blockquote { blocks, locs } => {
+            Frame::Blockquote { blocks, mut locs } => {
                 let block = blockquote_or_callout(blocks);
-                let loc = match block {
-                    Block::Blockquote(_) => BlockLoc::Quote(offset, locs),
-                    _ => BlockLoc::Leaf(offset),
-                };
+                if let Block::Callout { blocks, .. } = &block {
+                    // The title's paragraph is gone when it had no more.
+                    let gone = locs.len().saturating_sub(blocks.len());
+                    locs.drain(..gone);
+                }
+                let loc = BlockLoc::Quote(offset, locs);
                 self.place(block, None, loc);
             }
             Frame::Html(html) => self.html_block(&html),
@@ -2589,12 +2591,16 @@ fn enrich_block(b: Block, loc: Option<&mut BlockLoc>) -> Vec<Block> {
             blocks,
             fold,
         } => {
+            let locs = match loc {
+                Some(BlockLoc::Quote(_, locs)) => Some(locs),
+                _ => None,
+            };
             let mut title = enrich_inlines(title);
             let images = take_images(&mut title);
             let mut out = vec![Block::Callout {
                 kind,
                 title,
-                blocks: enrich_children(blocks, None),
+                blocks: enrich_children(blocks, locs),
                 fold,
             }];
             out.extend(images);
