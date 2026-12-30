@@ -11,6 +11,8 @@
 //! the lock while it reads a document.
 
 use crate::changes::{self, LineHash, Lines, Version};
+use crate::export_html::is_rmdv_export;
+use crate::formats::Format;
 use crate::tree::{Node, WorkspaceSnapshot};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -506,6 +508,13 @@ impl Seen {
                 Some((file, look))
             })
             .collect();
+        // A page rmdv exported holds nothing its note does not.
+        let exported: Vec<&Path> = looks
+            .keys()
+            .map(PathBuf::as_path)
+            .filter(|file| Format::of(file) == Format::Html && is_rmdv_export(file))
+            .collect();
+        self.adopt(exported);
         lock(&self.store).apply(listing, looks);
         self.sweep();
     }
@@ -1126,6 +1135,20 @@ mod tests {
         assert_eq!(bench.survey(), [new("sub/deep/d.md")]);
         bench.restart();
         assert_eq!(bench.survey(), [new("sub/deep/d.md")]);
+    }
+
+    #[test]
+    fn a_page_rmdv_exported_is_never_new() {
+        let bench = Bench::new();
+        bench.write("a.md", "one");
+        bench.survey();
+        let export = |text: &str| crate::export_html::to_html(text, &Default::default());
+        bench.write("a.html", &export("one"));
+        bench.write("b.html", "<p>one</p>");
+        assert_eq!(bench.survey(), [new("b.html")]);
+        // Exported again after an edit.
+        bench.write("a.html", &export("one and more"));
+        assert_eq!(bench.survey(), [new("b.html")]);
     }
 
     #[test]
