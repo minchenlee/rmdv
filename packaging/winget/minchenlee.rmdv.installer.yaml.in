@@ -10,6 +10,7 @@ FileExtensions:
 - markdown
 - md
 - mdown
+- mdx
 - mkd
 - mkdn
 - tex

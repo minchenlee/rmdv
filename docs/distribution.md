@@ -143,10 +143,13 @@ registers no silent uninstall command.
 
 The first version to submit is v0.14.1. Up to v0.14.0, `rmdv.exe` needs the
 Visual C++ runtime, which neither the setup program nor this manifest brings.
+v0.14.1 was submitted on 2026-12-30
+([winget-pkgs#521874](https://github.com/microsoft/winget-pkgs/pull/521874)).
+The templates describe v0.15.0 and later, which open PDF files on Windows.
 
 Submitting (owner, per release, after the release is published):
 
-1. Render: `scripts/render-winget-manifest.sh 0.14.1 out`.
+1. Render: `scripts/render-winget-manifest.sh 0.15.0 out`.
 2. In a fork of `microsoft/winget-pkgs`, add the rendered folder at the same
    path (`manifests/m/minchenlee/rmdv/VERSION/`) on a new branch. One pull
    request holds one version and nothing else. GitHub's website can do all of
