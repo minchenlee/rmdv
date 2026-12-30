@@ -114,7 +114,6 @@
 flowchart LR
   Draft --&gt; Review --&gt; Publish
 ```</code></pre><button class="copy" type="button" data-done="Copied">Copy</button></div>
-<p>On a Linux system without the Times font, a Graphviz diagram can miss its labels.</p>
 <h2 id="math">Math</h2>
 <div class="table-scroll" tabindex="0"><table><thead><tr><th scope="col">Where</th><th scope="col">Write</th></tr></thead><tbody><tr><td>In a line</td><td><code>$x^2$</code> or <code>\(x^2\)</code></td></tr>
 <tr><td>On its own</td><td><code>$$…$$</code></td></tr></tbody></table></div>
@@ -135,7 +134,7 @@ flowchart LR
 <li>Math in <code>\[…\]</code> or in a code block marked <code>math</code></li></ul>
 <p>You can still follow a wikilink: press <span class="cap"><kbd>f</kbd></span> and choose it. <code>![[Other note]]</code> is a link to that note, not its content. rmdv has no plugins.</p>
 <h2 id="pdf">PDF</h2>
-<p>rmdv takes the text out of a PDF on your computer and shows it like any other document. Pictures are left out. A scanned PDF has no text in it, so its page stays blank.</p>
+<p>rmdv takes the text out of a PDF on your computer and shows it like any other document. Pictures are left out. A scanned PDF has no text in it. rmdv then says so and offers to open it in your default app.</p>
 <h2 id="older-text-encodings">Older text encodings</h2>
 <p>Files in Big5, GB18030 (GBK, GB2312), UTF-16 and other older encodings open with the right characters, and rmdv saves them in the encoding they came in.</p>
 <ul><li>If you type a character that the encoding does not have, such as an emoji in a Big5 file, rmdv saves the file as UTF-8 and tells you.</li>

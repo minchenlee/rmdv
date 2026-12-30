@@ -114,7 +114,6 @@
 flowchart LR
   Draft --&gt; Review --&gt; Publish
 ```</code></pre><button class="copy" type="button" data-done="已複製">複製</button></div>
-<p>在沒有 Times 字型的 Linux 系統上，Graphviz 圖表可能不會顯示文字。</p>
 <h2 id="math">數學式</h2>
 <div class="table-scroll" tabindex="0"><table><thead><tr><th scope="col">位置</th><th scope="col">寫法</th></tr></thead><tbody><tr><td>行內</td><td><code>$x^2$</code> 或 <code>\(x^2\)</code></td></tr>
 <tr><td>獨立一行</td><td><code>$$…$$</code></td></tr></tbody></table></div>
@@ -135,7 +134,7 @@ flowchart LR
 <li>寫在 <code>\[…\]</code> 或標了 <code>math</code> 的程式碼區塊裡的數學式</li></ul>
 <p>Wikilink 還是可以前往：按 <span class="cap"><kbd>f</kbd></span> 再選它。<code>![[Other note]]</code> 是連到那篇筆記的連結，不會帶出內容。rmdv 沒有外掛。</p>
 <h2 id="pdf">PDF</h2>
-<p>rmdv 在你的電腦上取出 PDF 裡的文字，用和其他文件一樣的方式顯示，圖片會略過。掃描的 PDF 裡沒有文字，所以頁面會是空白的。</p>
+<p>rmdv 在你的電腦上取出 PDF 裡的文字，用和其他文件一樣的方式顯示，圖片會略過。掃描的 PDF 裡沒有文字，rmdv 會直接說明，並且可以改用預設的 app 打開。</p>
 <h2 id="older-text-encodings">舊式文字編碼</h2>
 <p>Big5、GB18030（GBK、GB2312）、UTF-16 和其他舊式編碼的檔案，打開來文字都正確，存檔時也會維持原本的編碼。</p>
 <ul><li>如果你輸入了該編碼沒有的字元，例如在 Big5 檔案裡打表情符號，rmdv 會改存成 UTF-8，並且告訴你。</li>

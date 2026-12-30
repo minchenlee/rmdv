@@ -68,6 +68,38 @@
     <p>每個版本帶來什麼，最新的在最上面。</p>
   </header>
 
+  <section class="release" id="v0.14.1">
+    <div class="release-meta">
+      <a href="#v0.14.1">v0.14.1</a>
+      <time datetime="2026-12-30">2026 年 12 月 30 日</time>
+    </div>
+    <div class="release-body">
+      <h2>移動更順，文字不再漏掉</h2>
+      <p>跳到標題、搜尋結果或改動時，頁面會滑過去，看得出是往上還是往下。在 Mac 上，雙指左右滑就能在 Markdown 檔案之間上一頁、下一頁，而且會回到離開時的確切位置。</p>
+      <p>圖表標籤和 SVG 圖片裡的文字不再消失，掃描的 PDF 也會說明為什麼沒有內容。Windows 版不用另外安裝 Visual C++ 執行元件，打開時也不會多一個黑色視窗。</p>
+      <details class="release-all" open>
+        <summary>全部 10 項更新</summary>
+        <h3>新增</h3>
+        <ul>
+          <li>跳到標題、某一行、搜尋結果或改動時，最後一段會滑過去。設定裡的「Smooth scrolling」和系統的減少動態效果都管得到它。</li>
+          <li>在 Mac 上，雙指左右滑在 Markdown 檔案裡也能上一頁、下一頁。</li>
+          <li>PDF 裡沒有文字時（例如掃描檔）會直接說明，並且可以改用預設的 app 打開。</li>
+          <li>Mac 可以用 Homebrew 安裝：<code>brew install --cask minchenlee/tap/rmdv</code>。</li>
+        </ul>
+        <h3>修正</h3>
+        <ul>
+          <li>上一頁會回到確切的位置，從標題上方離開時也一樣。</li>
+          <li>不管系統有哪些字型，Graphviz 和 Mermaid 圖表的標籤都會顯示。</li>
+          <li>SVG 圖片放大檢視時，裡面的文字不再消失。</li>
+          <li>Windows 版不再需要另外安裝 Visual C++ 執行元件。</li>
+          <li>在 Windows 上打開 rmdv，旁邊不會再留著一個黑色視窗。</li>
+          <li><code>rmdv.exe</code> 有了圖示，也看得到版本資訊。</li>
+        </ul>
+      </details>
+      <p class="release-more"><a href="https://github.com/minchenlee/rmdv/releases/tag/v0.14.1">完整說明</a></p>
+    </div>
+  </section>
+
   <section class="release" id="v0.14.0">
     <div class="release-meta">
       <a href="#v0.14.0">v0.14.0</a>
@@ -92,7 +124,7 @@
         </button>
         <figcaption>心智圖的資料夾層。</figcaption>
       </figure>
-      <details class="release-all" open>
+      <details class="release-all">
         <summary>全部 21 項更新</summary>
         <h3>新增</h3>
         <ul>

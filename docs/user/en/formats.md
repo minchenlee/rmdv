@@ -22,8 +22,6 @@ flowchart LR
 ```
 ````
 
-On a Linux system without the Times font, a Graphviz diagram can miss its labels.
-
 ## Math
 
 | Where | Write |
@@ -60,7 +58,7 @@ You can still follow a wikilink: press <kbd>f</kbd> and choose it. `![[Other not
 
 ## PDF
 
-rmdv takes the text out of a PDF on your computer and shows it like any other document. Pictures are left out. A scanned PDF has no text in it, so its page stays blank.
+rmdv takes the text out of a PDF on your computer and shows it like any other document. Pictures are left out. A scanned PDF has no text in it. rmdv then says so and offers to open it in your default app.
 
 ## Older text encodings
 

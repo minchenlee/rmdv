@@ -43,7 +43,7 @@ Click a link, or press <kbd>f</kbd> and type part of its text. That works for li
 
 - Rest the pointer on a link to a note to see its first lines.
 - If the file does not exist, rmdv says so when you click the link.
-- <kbd>⌘[</kbd> goes back to where you were, and <kbd>⌘]</kbd> goes forward.
+- <kbd>⌘[</kbd> goes back to where you were, and <kbd>⌘]</kbd> goes forward. On a Mac, a two-finger swipe does the same when “Swipe between pages” is on in System Settings.
 
 ## Come back to your place
 
