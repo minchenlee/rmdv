@@ -96,7 +96,7 @@ pub(super) fn parse_full_mindmap_preview_blocking(
             truncated = cut;
             let block = Block::CodeBlock {
                 lang: lang.map(str::to_string),
-                code,
+                code: crate::compat::unix_lines(code),
                 spans: Vec::new(),
             };
             (vec![(crate::ast::BlockId(0), block)], Vec::new())

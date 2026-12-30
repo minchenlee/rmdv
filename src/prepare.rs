@@ -119,20 +119,21 @@ fn parse(
         }
         Kind::Tex => crate::tex::parse(source),
         Kind::Code(lang) => {
-            let known = lang.map(|lang| (lang, lock(hl).cached(lang, source)));
+            let code = crate::compat::unix_lines(source.to_string());
+            let known = lang.map(|lang| (lang, lock(hl).cached(lang, &code)));
             let mut uncolored = Vec::new();
             let spans = match known {
                 None => Vec::new(),
                 Some((_, Some(known))) => known,
-                Some(_) if defer_long_code && source.len() > LONG_CODE_BYTES => {
+                Some(_) if defer_long_code && code.len() > LONG_CODE_BYTES => {
                     uncolored.push(0);
                     Vec::new()
                 }
-                Some((lang, None)) => highlight_later(lang, source, hl),
+                Some((lang, None)) => highlight_later(lang, &code, hl),
             };
             let block = Block::CodeBlock {
                 lang: lang.map(str::to_string),
-                code: source.to_string(),
+                code,
                 spans,
             };
             return Prepared {
@@ -231,7 +232,7 @@ pub fn prettify_data(lang: &str, src: &str) -> String {
             }
         }
     }
-    src.to_string()
+    crate::compat::unix_lines(src.to_string())
 }
 
 /// The cache stays usable after a panic elsewhere: it holds only spans.
@@ -286,6 +287,31 @@ mod tests {
             assert_eq!(p.words, crate::word_count::count(&src));
             assert_eq!(p.chars, src.chars().count());
         }
+    }
+
+    #[test]
+    fn code_shows_windows_line_ends_as_plain_ones() {
+        let hl = Mutex::new(HlCache::default());
+        let shown = |source: &str, kind| {
+            let p = prepare_document(source, kind, &hl, false);
+            match &p.blocks[..] {
+                [(_, Block::CodeBlock { code, spans, .. })] => (code.clone(), spans.clone()),
+                other => panic!("one block of code: {other:?}"),
+            }
+        };
+        let (rs, unix) = ("// 純文字\r\nlet a = 1;\r\n", "// 純文字\nlet a = 1;\n");
+        for kind in [
+            Kind::Code(None),
+            Kind::Code(Some("rust")),
+            Kind::Data("toml"),
+        ] {
+            assert_eq!(shown(rs, kind), shown(unix, kind), "{kind:?}");
+            assert_eq!(shown(rs, kind).0, unix, "{kind:?}");
+        }
+        let fenced = format!("```rust\r\n{rs}```\r\n");
+        assert_eq!(shown(&fenced, Kind::Markdown).0.trim_end(), unix.trim_end());
+        let page = format!("<pre>\r\n{rs}</pre>\r\n");
+        assert_eq!(shown(&page, Kind::Html).0.trim_end(), unix.trim_end());
     }
 
     #[test]

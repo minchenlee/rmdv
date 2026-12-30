@@ -1411,6 +1411,16 @@ fn is_inline_tag(name: &str) -> bool {
     )
 }
 
+/// `text` with `\n` for every `\r\n`. Code is drawn as it stands, and a `\r`
+/// left on a line with Chinese in it draws an empty line below.
+pub fn unix_lines(text: String) -> String {
+    if text.contains("\r\n") {
+        text.replace("\r\n", "\n")
+    } else {
+        text
+    }
+}
+
 /// The lowercase name of the tag whose inside is `tag` (`/td`, `img src=…`).
 pub fn tag_name(tag: &str) -> String {
     tag.trim_start_matches('/')
@@ -1563,7 +1573,7 @@ fn located_pieces(html: &str, page: bool) -> Vec<(usize, HtmlPiece)> {
                     let code = inner.trim_start().strip_prefix("<code")?;
                     language(&code[..code.find('>')?])
                 });
-                let code = decode_entities(&strip_tags(inner));
+                let code = unix_lines(decode_entities(&strip_tags(inner)));
                 let code = code.strip_prefix('\n').unwrap_or(&code);
                 let code = format!("{}\n", code.trim_end_matches('\n'));
                 out.push((here, HtmlPiece::Pre { lang, code }));
