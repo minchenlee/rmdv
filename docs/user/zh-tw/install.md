@@ -29,7 +29,7 @@ curl -fsSL https://raw.githubusercontent.com/minchenlee/rmdv/main/scripts/instal
 - `rmdv_*_x64-setup.exe`：安裝檔。
 - `rmdv.exe`：免安裝，直接執行。
 
-這兩個檔案沒有程式碼簽章，SmartScreen 可能會請你確認。Windows 版不能開 PDF。
+這兩個檔案沒有程式碼簽章，SmartScreen 可能會請你確認。要讀 PDF 請用安裝檔，它會一起裝好 `pdfium.dll`；單獨的 `rmdv.exe` 沒有附這個檔案。
 
 ## Linux
 
@@ -62,7 +62,7 @@ cargo build --release
 ./target/release/rmdv path/to/file.md
 ```
 
-在 Windows 上請加上 `--no-default-features`，因為 PDF 功能只支援 macOS 和 Linux。
+編譯時會下載讀 PDF 用的 PDFium 函式庫。不需要的話，加上 `--no-default-features`。
 
 ## 更新
 

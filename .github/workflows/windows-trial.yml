@@ -1,0 +1,55 @@
+name: Windows trial
+
+# Tries rmdv on a real Windows desktop and keeps the pictures as artifacts,
+# for a release nobody has a Windows computer to try on. By hand, or when the
+# trial itself changes. It publishes nothing.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - scripts/windows-trial.ps1
+      - scripts/stage-pdfium-windows.sh
+      - .github/workflows/windows-trial.yml
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  installer:
+    name: Installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: trial-release
+      - name: Install cargo-packager
+        run: cargo install cargo-packager --locked
+      - name: Build and package, as the release does
+        shell: bash
+        run: |
+          cargo build --release --target x86_64-pc-windows-msvc
+          scripts/stage-pdfium-windows.sh
+          cargo packager --release --target x86_64-pc-windows-msvc -f nsis
+      - name: Install
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem target/x86_64-pc-windows-msvc/release/*-setup.exe | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList '/S' -Wait
+          Get-ChildItem "$env:LOCALAPPDATA\rmdv"
+          # The build's own copy of PDFium must not stand in for the installed one.
+          Remove-Item -Recurse -Force "$env:LOCALAPPDATA\pdfium-rs" -ErrorAction SilentlyContinue
+      - name: Try it
+        shell: pwsh
+        run: scripts/windows-trial.ps1 -Exe "$env:LOCALAPPDATA\rmdv\rmdv.exe" -Out trial -Tries pdf,paste
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-trial-installer
+          path: trial

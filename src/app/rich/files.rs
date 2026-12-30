@@ -6,6 +6,7 @@
 //! one from elsewhere is copied into `assets/` off the UI thread first, and
 //! linked where the caret was when the copy began.
 
+use super::clipboard::ClipImage;
 use super::*;
 
 /// How long a drop waits for the rest of its files: the window reports each
@@ -52,6 +53,8 @@ struct PlacedFile {
     url: String,
     /// The copy made for this document, if one was needed.
     copy: Option<PathBuf>,
+    /// An image from the clipboard: its name says nothing about it.
+    unnamed: bool,
 }
 
 impl PlacedFile {
@@ -66,6 +69,9 @@ impl PlacedFile {
 
     /// An image's alternative text: its name without the extension.
     fn alt(&self) -> String {
+        if self.unnamed {
+            return String::new();
+        }
         one_line(self.source.file_stem())
     }
 }
@@ -139,9 +145,35 @@ fn copy_file(
             source,
             url,
             copy: Some(copy),
+            unnamed: false,
         }),
         Ok(None) => Err(format!("Could not name a copy of {name}")),
         Err(e) => Err(format!("Could not copy {name}: {e}")),
+    }
+}
+
+/// Saves a pasted image in the `assets` folder of the document at `doc_path`,
+/// named after the time.
+fn save_image(
+    doc_path: &Path,
+    png: &[u8],
+    now: doc::ImageTimestamp,
+    exists: fn(&Path) -> bool,
+) -> Result<PlacedFile, String> {
+    let saved = save_new_asset(
+        |taken| doc::pasted_image_asset(doc_path, now, taken),
+        exists,
+        |f| std::io::Write::write_all(f, png),
+    );
+    match saved {
+        Ok(Some((copy, url))) => Ok(PlacedFile {
+            source: copy.clone(),
+            url,
+            copy: Some(copy),
+            unnamed: true,
+        }),
+        Ok(None) => Err("Could not name the image".into()),
+        Err(e) => Err(format!("Could not save the image: {e}")),
     }
 }
 
@@ -351,6 +383,7 @@ impl App {
                         source,
                         url,
                         copy: None,
+                        unnamed: false,
                     }),
                     None => copy_file(&add.doc, source, exists),
                 };
@@ -468,17 +501,45 @@ impl App {
         task
     }
 
-    /// Inserts `![](url)` as its own paragraph after the block of `target`
-    /// (the last block without one).
-    pub(super) fn rich_insert_image(&mut self, url: &str, target: Option<Target>) -> Task<Message> {
-        let Some(rd) = self.rich.doc.as_mut() else {
+    /// ⌘V with an image on the clipboard: saves it as
+    /// `assets/image-YYYYMMDD-HHMMSS.png` beside the document and inserts
+    /// it as its own paragraph (decision row 115). Pixels are made a PNG off
+    /// the UI thread; the image then goes where the caret was.
+    pub(super) fn rich_paste_image(&mut self, target: Option<Target>) -> Task<Message> {
+        let Some(image) = (self.rich.clipboard_image)() else {
             return Task::none();
         };
-        let after = rd.block_of(target.as_ref());
-        let Some(change) = rd.doc.insert_image(after, url, "") else {
-            return Task::none();
+        let mut add = match self.rich_add_at(target) {
+            Ok(add) => add,
+            Err(task) => return task,
         };
-        self.rich_apply_change(change)
+        let (now, exists) = ((self.rich.now)(), self.rich.asset_exists);
+        match image {
+            ClipImage::Png(png) => {
+                match save_image(&add.doc, &png, now, exists) {
+                    Ok(placed) => add.placed.push(placed),
+                    Err(e) => add.errors.push(e),
+                }
+                self.rich_files_placed(add)
+            }
+            ClipImage::Pixels(pixels) => {
+                let save = move || {
+                    let saved = pixels
+                        .into_png()
+                        .map_err(|e| format!("Could not save the image: {e}"))
+                        .and_then(|png| save_image(&add.doc, &png, now, exists));
+                    match saved {
+                        Ok(placed) => add.placed.push(placed),
+                        Err(e) => add.errors.push(e),
+                    }
+                    add
+                };
+                Task::perform(
+                    async move { tokio::task::spawn_blocking(save).await },
+                    |done| Message::RichFilesPlaced(done.map(Box::new).map_err(|e| e.to_string())),
+                )
+            }
+        }
     }
 }
 
@@ -584,36 +645,4 @@ fn image_filter() -> Vec<String> {
         all.extend(doc::IMAGE_EXTS.map(str::to_ascii_uppercase));
     }
     all
-}
-
-/// The files on the macOS clipboard (copied in Finder).
-#[cfg(target_os = "macos")]
-pub(super) fn clipboard_files() -> Vec<PathBuf> {
-    use objc2::{runtime::AnyObject, ClassType};
-    use objc2_app_kit::{NSPasteboard, NSPasteboardURLReadingFileURLsOnlyKey};
-    use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSURL};
-    let classes = NSArray::from_slice(&[NSURL::class()]);
-    let yes = NSNumber::new_bool(true);
-    let yes: &AnyObject = &yes;
-    // SAFETY: the key is an immutable AppKit constant.
-    let key = unsafe { NSPasteboardURLReadingFileURLsOnlyKey };
-    let options = NSDictionary::from_slices(&[key], &[yes]);
-    // SAFETY: the class and option types are the ones the method documents.
-    let found = unsafe {
-        NSPasteboard::generalPasteboard().readObjectsForClasses_options(&classes, Some(&options))
-    };
-    found
-        .iter()
-        .flat_map(|urls| urls.iter())
-        .filter_map(|url| url.downcast::<NSURL>().ok())
-        // A path, also for the file-reference URLs Finder writes.
-        .filter_map(|url| url.path())
-        .map(|path| PathBuf::from(path.to_string()))
-        .collect()
-}
-
-/// Reading files from the clipboard is macOS-only for now.
-#[cfg(not(target_os = "macos"))]
-pub(super) fn clipboard_files() -> Vec<PathBuf> {
-    Vec::new()
 }

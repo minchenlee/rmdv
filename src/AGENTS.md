@@ -55,7 +55,7 @@ library exposes parsers, renderers, workspace models, and the IPC boundary;
 
 - `cargo test --lib` — run unit tests embedded in the library modules.
 - `cargo check` — check the default feature set, including PDF support.
-- `cargo check --no-default-features` — check the Windows/lean feature path.
+- `cargo check --no-default-features` — check the lean feature path, without PDF support.
 - `cargo check --features pdf` — check the explicit PDF feature path.
 - `cargo build --release --bin rmdv` — build the runnable optimized binary.
 - `cargo fmt --all --check` — formatting gate; CI runs the same command over the whole repo.

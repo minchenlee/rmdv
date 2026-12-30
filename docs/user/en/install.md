@@ -29,7 +29,7 @@ Download one of these from [Releases](https://github.com/minchenlee/rmdv/release
 - `rmdv_*_x64-setup.exe` installs rmdv.
 - `rmdv.exe` runs without installing.
 
-They are not code-signed, so SmartScreen may ask you to confirm. PDF files do not open on Windows.
+They are not code-signed, so SmartScreen may ask you to confirm. To read PDF files, use the installer: it also installs `pdfium.dll`, which the single `rmdv.exe` comes without.
 
 ## Linux
 
@@ -62,7 +62,7 @@ cargo build --release
 ./target/release/rmdv path/to/file.md
 ```
 
-On Windows, add `--no-default-features`. PDF support is for macOS and Linux only.
+The build downloads the PDFium library to read PDF files. To leave it out, add `--no-default-features`.
 
 ## Updates
 

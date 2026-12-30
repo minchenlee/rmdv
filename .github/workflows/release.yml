@@ -247,7 +247,7 @@ jobs:
       - name: Build release
         # PDF support is on (default feature). PDFium's libpdfium.so is
         # dlopen'd at runtime from next to the binary; the AppImage step below
-        # copies it into usr/bin alongside rmdv. (Windows still opts out.)
+        # copies it into usr/bin alongside rmdv.
         run: |
           # The cargo cache can restore the binary without the PDFium runtime
           # library because liteparse's build-script output is not cached.
@@ -339,10 +339,24 @@ jobs:
       - name: Install cargo-packager
         run: cargo install cargo-packager --locked
       - name: Build release
-        # PDF support is macOS-only for now (see Linux note); build without it.
-        run: cargo build --release --no-default-features --target x86_64-pc-windows-msvc
+        run: cargo build --release --target x86_64-pc-windows-msvc
+      # `resources` in Cargo.toml takes it from there into the installer. The
+      # bare rmdv.exe of the release comes without it and cannot open PDFs.
+      - name: Get PDFium
+        shell: bash
+        run: scripts/stage-pdfium-windows.sh
       - name: Package
         run: cargo packager --release --target x86_64-pc-windows-msvc -f nsis
+      - name: Install it and look for PDFium
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem target/x86_64-pc-windows-msvc/release/*-setup.exe | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList '/S' -Wait
+          $dir = "$env:LOCALAPPDATA\rmdv"
+          Get-ChildItem $dir
+          $want = (Get-FileHash target/packager/pdfium.dll).Hash
+          $got = (Get-FileHash "$dir\pdfium.dll").Hash
+          if (-not $got -or $got -ne $want) { throw "the installer did not put pdfium.dll beside rmdv.exe" }
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:

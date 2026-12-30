@@ -7,6 +7,7 @@
 //!
 //! Set `RICH_APP_SHOTS=<dir>` to write the screenshots.
 
+use super::rich::clipboard::{ClipImage, Pixels};
 use super::*;
 use crate::app::rich::InsertKind;
 use crate::doc::NodeId;
@@ -5531,8 +5532,17 @@ fn drop_files(h: &mut H, files: &[PathBuf]) {
     run_files(h, Task::batch(tasks));
 }
 
-fn fake_png() -> Option<Vec<u8>> {
-    Some(b"\x89PNG fake".to_vec())
+fn fake_png() -> Option<ClipImage> {
+    Some(ClipImage::Png(b"\x89PNG fake".to_vec()))
+}
+
+/// Two pixels, as Linux and Windows give an image.
+fn fake_pixels() -> Option<ClipImage> {
+    Some(ClipImage::Pixels(Pixels {
+        width: 2,
+        height: 1,
+        rgba: vec![255, 0, 0, 255, 0, 0, 255, 255],
+    }))
 }
 
 fn assets(dir: &Path) -> Vec<String> {
@@ -5566,6 +5576,61 @@ fn rich_blocks_app_image_paste_saves_the_png_and_inserts_it() {
     // A second paste in the same second gets a new name.
     h.key(cmd("v", key::Code::KeyV));
     assert_eq!(assets(&dir).len(), 2);
+}
+
+/// Pixels are made a PNG away from the UI thread: the image goes where the
+/// paste was asked for, and the caret stays where it went meanwhile.
+#[test]
+fn rich_blocks_app_pasted_pixels_become_a_png_where_the_caret_was() {
+    let src = "Intro.\n\nEnd.\n";
+    let (mut h, dir) = image_doc("paste-pixels", src);
+    h.app.rich.clipboard_image = fake_pixels;
+    let intro = row_with(&h.app, "Intro");
+    h.click_row(intro, 400.0);
+    let task = h.app.update(Message::Rich(Action::PasteImage));
+    assert_eq!(rd(&h.app).doc.markdown(), src);
+    let end = row_with(&h.app, "End");
+    let caret = TextPos { key: end, byte: 2 };
+    rd(&h.app).view.set_caret(Some(caret));
+    run_files(&mut h, task);
+    let files = assets(&dir);
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert_eq!(
+        rd(&h.app).doc.markdown(),
+        format!("Intro.\n\n![](assets/{})\n\nEnd.\n", files[0])
+    );
+    assert_eq!(rd(&h.app).view.caret(), Some(caret));
+    let png = image::open(dir.join("assets").join(&files[0])).unwrap();
+    assert_eq!(png.to_rgb8().into_raw(), [255, 0, 0, 0, 0, 255]);
+    h.key(cmd("z", key::Code::KeyZ));
+    assert_eq!(rd(&h.app).doc.markdown(), src);
+}
+
+#[test]
+fn rich_blocks_app_pixels_with_unused_alpha_are_opaque() {
+    for (alpha, want) in [([0, 0], [255, 255]), ([0, 128], [0, 128])] {
+        let png = Pixels {
+            width: 2,
+            height: 1,
+            rgba: vec![9, 8, 7, alpha[0], 6, 5, 4, alpha[1]],
+        }
+        .into_png()
+        .unwrap();
+        let got = image::load_from_memory(&png).unwrap().to_rgba8().into_raw();
+        assert_eq!(got, [9, 8, 7, want[0], 6, 5, 4, want[1]]);
+    }
+}
+
+/// X11 answers a request for text with an empty one when there is an image.
+#[test]
+fn rich_blocks_app_image_paste_beside_an_empty_text() {
+    let (mut h, dir) = image_doc("empty-text", "Intro.\n\nEnd.\n");
+    h.app.rich.clipboard_image = fake_png;
+    h.clip = Clip(Some(String::new()));
+    let intro = row_with(&h.app, "Intro");
+    h.click_row(intro, 400.0);
+    h.key(cmd("v", key::Code::KeyV));
+    assert_eq!(assets(&dir).len(), 1);
 }
 
 #[test]
