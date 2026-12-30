@@ -131,6 +131,31 @@ fn an_image_file_opens_as_its_picture() {
 }
 
 #[test]
+fn an_older_read_of_an_image_does_not_replace_a_newer_one() {
+    let dir = dir("image-reads");
+    let png = include_bytes!("../../assets/icon.png");
+    let mut app = open(&dir, "a.png", png);
+    let key = dir.join("a.png").to_string_lossy().into_owned();
+    let older = app.pending_image_reads[&key];
+    let _ = app.read_image(key.clone());
+    let newer = app.pending_image_reads[&key];
+    assert_ne!(older, newer);
+    let mut read = |generation, bytes: &[u8]| {
+        let _ = app.update(Message::LocalImageRead {
+            key: key.clone(),
+            generation,
+            result: Ok(bytes.to_vec()),
+        });
+        matches!(
+            app.image_cache.get(&key),
+            Some(ImageState::LoadedSvg { .. })
+        )
+    };
+    assert!(read(newer, b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"));
+    assert!(read(older, png), "the newer picture stays");
+}
+
+#[test]
 fn the_folder_preview_shows_each_kind() {
     let blocks = |name: &str, source: &str| match parse_full_mindmap_preview_blocking(
         PathBuf::from(name),

@@ -1468,6 +1468,23 @@ pub fn page_pieces(html: &str) -> Vec<(usize, HtmlPiece)> {
     located_pieces(html, true)
 }
 
+/// Elements of a web page whose content rmdv does not show. The reader, the
+/// folder search, the word count and the anchors must agree on them.
+fn hides_content(name: &str) -> bool {
+    matches!(
+        name,
+        "script"
+            | "style"
+            | "template"
+            | "noscript"
+            | "title"
+            | "svg"
+            | "canvas"
+            | "select"
+            | "textarea"
+    )
+}
+
 fn located_pieces(html: &str, page: bool) -> Vec<(usize, HtmlPiece)> {
     let mut out = Vec::new();
     let mut text = String::new();
@@ -1559,8 +1576,8 @@ fn located_pieces(html: &str, page: bool) -> Vec<(usize, HtmlPiece)> {
                     rest = after;
                 }
             }
-            ("title" | "svg" | "canvas" | "select" | "textarea", false) if page => {
-                rest = until_close(rest, &name).1;
+            (name, false) if page && hides_content(name) => {
+                rest = until_close(rest, name).1;
             }
             ("script" | "style" | "template" | "head" | "noscript", false) => {
                 rest = until_close(rest, &name).1;
@@ -1656,12 +1673,7 @@ pub fn page_text(html: &str) -> String {
         };
         blank(&mut out, &tail[..end + 1]);
         rest = &tail[end + 1..];
-        if !tail.starts_with("</")
-            && matches!(
-                name.as_str(),
-                "script" | "style" | "template" | "noscript" | "svg" | "title"
-            )
-        {
+        if !tail.starts_with("</") && hides_content(&name) {
             let after = until_close(rest, &name).1;
             blank(&mut out, &rest[..rest.len() - after.len()]);
             rest = after;
@@ -1721,30 +1733,72 @@ pub fn literal_markdown(text: &str) -> String {
 }
 
 /// The places on a web page that a `#fragment` can name: the value of every
-/// `id` and `name` attribute, with where it starts.
-pub fn page_anchors(html: &str) -> impl Iterator<Item = (usize, &str)> {
-    html.match_indices('=').filter_map(|(at, _)| {
-        let attr = html[..at]
-            .trim_end()
-            .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '-')
-            .next()?;
-        if !attr.eq_ignore_ascii_case("id") && !attr.eq_ignore_ascii_case("name") {
+/// `id` and `name` attribute, with where its tag starts. Scripts, comments
+/// and plain text that look like one do not count.
+pub fn page_anchors(html: &str) -> Vec<(usize, &str)> {
+    let mut out = Vec::new();
+    let mut rest = html;
+    while let Some(lt) = rest.find('<') {
+        let at = html.len() - rest.len() + lt;
+        let tail = &rest[lt..];
+        if let Some(body) = tail.strip_prefix("<!--") {
+            rest = body.find("-->").map_or("", |e| &body[e + 3..]);
+            continue;
+        }
+        let name = tag_name(&tail[1..]);
+        let markup = !name.is_empty() || tail[1..].starts_with(['/', '!', '?']);
+        let Some(end) = tag_end(tail).filter(|_| markup) else {
+            rest = &tail[1..];
+            continue;
+        };
+        rest = &tail[end + 1..];
+        if name.is_empty() || tail[1..].starts_with('/') {
+            continue;
+        }
+        out.extend(
+            attributes(&tail[1 + name.len()..end])
+                .filter(|(attr, value)| {
+                    !value.is_empty()
+                        && (attr.eq_ignore_ascii_case("id") || attr.eq_ignore_ascii_case("name"))
+                })
+                .map(|(_, value)| (at, value)),
+        );
+        if hides_content(&name) {
+            rest = until_close(rest, &name).1;
+        }
+    }
+    out
+}
+
+/// The attributes written in `rest`, a tag without its name. One without a
+/// value has an empty one.
+fn attributes(mut rest: &str) -> impl Iterator<Item = (&str, &str)> {
+    std::iter::from_fn(move || {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '/' | '='));
+        if rest.is_empty() {
             return None;
         }
-        let value = html[at + 1..].trim_start();
-        let start = html.len() - value.len();
-        let (start, end) = match value.chars().next()? {
-            quote @ ('"' | '\'') => (start + 1, value[1..].find(quote)? + 1),
-            _ => (start, value.find(|c: char| c.is_whitespace() || c == '>')?),
+        let end = rest.find(|c: char| c.is_whitespace() || matches!(c, '/' | '='));
+        let (name, after) = rest.split_at(end.unwrap_or(rest.len()));
+        rest = after;
+        let Some(value) = after.trim_start().strip_prefix('=') else {
+            return Some((name, ""));
         };
-        let end = html.len() - value.len() + end;
-        Some((start, &html[start..end])).filter(|(_, name)| !name.is_empty())
+        let value = value.trim_start();
+        let (value, after) = match value.chars().next() {
+            Some(quote @ ('"' | '\'')) => value[1..].split_once(quote).unwrap_or((&value[1..], "")),
+            _ => value.split_at(value.find(char::is_whitespace).unwrap_or(value.len())),
+        };
+        rest = after;
+        Some((name, value))
     })
 }
 
 /// The line, from 1, of the element that `#name` leads to on a web page.
 pub fn anchor_line(html: &str, name: &str) -> Option<u32> {
-    let (at, _) = page_anchors(html).find(|(_, anchor)| *anchor == name)?;
+    let (at, _) = page_anchors(html)
+        .into_iter()
+        .find(|(_, anchor)| *anchor == name)?;
     Some(html[..at].matches('\n').count() as u32 + 1)
 }
 
@@ -2211,6 +2265,28 @@ mod tests {
             panic!("details");
         };
         assert!(a.open);
+    }
+
+    #[test]
+    fn page_text_leaves_out_what_the_reader_does_not_show() {
+        let html = "<p>Shown</p><textarea>draft</textarea><canvas>old</canvas>\
+                    <select><option>one</option></select><p>End</p>";
+        let text = page_text(html);
+        assert_eq!(
+            text.split_whitespace().collect::<Vec<_>>(),
+            ["Shown", "End"]
+        );
+    }
+
+    #[test]
+    fn page_anchors_are_attributes_of_tags_only() {
+        let html = "<script>const id=\"t\";</script><!-- <b id=\"t\"> -->\n\
+                    <p title='id=\"t\"'>id=\"t\" a < b</p>\n\
+                    <h2 class=x id = 't'>T</h2><a name=u></a><input disabled id=v/>";
+        assert_eq!(anchor_line(html, "t"), Some(3));
+        let names: Vec<_> = page_anchors(html).into_iter().map(|(_, n)| n).collect();
+        assert_eq!(names[..2], ["t", "u"]);
+        assert_eq!(names.len(), 3);
     }
 
     #[test]

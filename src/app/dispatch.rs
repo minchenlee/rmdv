@@ -857,6 +857,17 @@ impl App {
                     Task::none()
                 }
             }
+            Message::LocalImageRead {
+                key,
+                generation,
+                result,
+            } => {
+                if self.pending_image_reads.get(&key) != Some(&generation) {
+                    return Task::none();
+                }
+                self.pending_image_reads.remove(&key);
+                self.update(Message::ImageFetched(key, result))
+            }
             Message::ImageFetched(url, Ok(bytes)) => {
                 // The legacy document fetch message has no request identity.
                 // If a Full Mindmap preview owns this URL's pending load,
@@ -3203,9 +3214,7 @@ impl App {
                 if let Ok((path, _)) = &result {
                     if is_image_path(Some(path)) && self.file.as_ref() == Some(path) {
                         let key = path.to_string_lossy().into_owned();
-                        return Task::perform(read_local_image(key), |(key, result)| {
-                            Message::ImageFetched(key, result)
-                        });
+                        return self.read_image(key);
                     }
                 }
                 // Our own save coming back (M5 autosaves often): the text is

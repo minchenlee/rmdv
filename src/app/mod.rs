@@ -730,6 +730,9 @@ pub struct App {
     prefs_persistence_path: Option<PathBuf>,
     watcher_generation: u64,
     pending_watcher_reload: Option<PendingWatcherReload>,
+    /// The newest read under way of each local image, by cache key.
+    pending_image_reads: HashMap<String, u64>,
+    image_read_generation: u64,
     /// A downloaded + verified update awaiting user-initiated install. Drives
     /// the update banner. `None` until the background check finds a newer build.
     pub pending_update: Option<crate::update::ReadyUpdate>,
@@ -1051,6 +1054,8 @@ impl Default for App {
             },
             watcher_generation: 0,
             pending_watcher_reload: None,
+            pending_image_reads: HashMap::new(),
+            image_read_generation: 0,
             pending_update: None,
             rich: rich::Rich::default(),
             changes: changes::Changes::default(),
@@ -1342,6 +1347,21 @@ impl App {
     /// Apply file contents after the caller has established async ownership
     /// and rechecked the dirty guard. Refresh uses this directly so the common
     /// state transition does not cancel its still-pending workspace leg.
+    /// Read a local image off the UI thread. Only the newest read of a file
+    /// counts: an older one that ends later must not bring back old pixels.
+    fn read_image(&mut self, key: String) -> Task<Message> {
+        self.image_read_generation = self.image_read_generation.wrapping_add(1);
+        let generation = self.image_read_generation;
+        self.pending_image_reads.insert(key.clone(), generation);
+        Task::perform(read_local_image(key), move |(key, result)| {
+            Message::LocalImageRead {
+                key,
+                generation,
+                result,
+            }
+        })
+    }
+
     /// Start loading the open document's images that are not cached yet:
     /// remote URLs over HTTP, local files from disk. Both land in the
     /// byte-budgeted `image_cache` through `Message::ImageFetched`.
@@ -1379,9 +1399,7 @@ impl App {
                         if !shown {
                             self.image_cache.insert(key.clone(), ImageState::Loading);
                         }
-                        fetches.push(Task::perform(read_local_image(key), |(key, result)| {
-                            Message::ImageFetched(key, result)
-                        }));
+                        fetches.push(self.read_image(key));
                     }
                 }
             }

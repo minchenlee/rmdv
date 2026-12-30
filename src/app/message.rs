@@ -418,6 +418,12 @@ pub enum Message {
     /// User dismissed the update banner.
     DismissUpdate,
     ImageFetched(String, Result<Vec<u8>, String>),
+    /// A local image was read. Dropped when a newer read of it has started.
+    LocalImageRead {
+        key: String,
+        generation: u64,
+        result: Result<Vec<u8>, String>,
+    },
     SvgRasterized(String, Result<(Vec<u8>, u32, u32), String>),
     OpenImageZoom(String),
     ToggleViewMode,

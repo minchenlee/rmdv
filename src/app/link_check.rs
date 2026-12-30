@@ -67,6 +67,7 @@ impl Anchors {
         Self {
             slugs: headings.map(slugify).collect(),
             ids: crate::compat::page_anchors(html)
+                .into_iter()
                 .map(|(_, id)| id.to_string())
                 .collect(),
             ..Self::default()
