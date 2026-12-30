@@ -1,0 +1,87 @@
+name: winget manifest
+
+# Installs the latest release on Windows from the manifest rendered here, when
+# the manifest changes. It never submits anything to winget-pkgs.
+
+on:
+  pull_request:
+    paths:
+      - packaging/winget/**
+      - scripts/render-winget-manifest.sh
+      - .github/workflows/winget.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: Install from the manifest
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Render
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          dir="$(scripts/render-winget-manifest.sh "$tag" out)"
+          cat "$dir"/*.yaml
+          echo "MANIFEST=$dir" >> "$GITHUB_ENV"
+
+      - name: Validate
+        shell: pwsh
+        run: |
+          winget --version
+          # The runner's winget is older than the manifest's schema, which it
+          # reports as a warning, with an exit code that is not zero.
+          $result = winget validate --manifest $env:MANIFEST --disable-interactivity | Out-String
+          $result
+          if ($result -notmatch 'Manifest validation succeeded') { exit 1 }
+          exit 0
+
+      # winget marks an installer from a local manifest as downloaded from the
+      # internet, so SmartScreen stops the unsigned setup program with a window
+      # nobody can answer here. Installers from winget's own catalogue are
+      # marked as trusted, which this variable stands in for.
+      - name: Install, run, uninstall
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          SEE_MASK_NOZONECHECKS: 1
+        run: |
+          winget settings --enable LocalManifestFiles
+          winget install --manifest $env:MANIFEST --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\rmdv'
+          $entry = Get-ItemProperty $key
+          $entry | Format-List DisplayName, DisplayVersion, Publisher, InstallLocation
+          $version = Split-Path $env:MANIFEST -Leaf
+          if ($entry.DisplayName -ne 'rmdv' -or $entry.Publisher -ne 'minchenlee' -or $entry.DisplayVersion -ne $version) {
+            throw 'The installed entry does not match the manifest'
+          }
+
+          $dir = $entry.InstallLocation.Trim('"')
+          & "$dir\rmdv.exe" list-sections README.md | Select-Object -First 5
+          if ($LASTEXITCODE -ne 0) { throw 'rmdv.exe does not run' }
+
+          # `winget uninstall` opens the uninstaller's own window, because the
+          # setup program registers no silent uninstall command.
+          winget uninstall --manifest $env:MANIFEST --silent --accept-source-agreements --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Start-Sleep -Seconds 3
+          Get-Process | Where-Object { $_.MainWindowTitle -like '*rmdv*' } | ForEach-Object {
+            "Uninstaller window: $($_.MainWindowTitle)"
+            Stop-Process $_
+          }
+          if (Test-Path "$dir\uninstall.exe") { & "$dir\uninstall.exe" /S }
+          foreach ($i in 1..20) {
+            if (-not (Test-Path $dir)) { break }
+            Start-Sleep -Seconds 1
+          }
+          if ((Test-Path "$dir\rmdv.exe") -or (Test-Path $key)) { throw 'rmdv is still there after uninstalling' }

@@ -1,4 +1,4 @@
-# Distribution: install script, Homebrew and crates.io
+# Distribution: install script, Homebrew, crates.io and Windows
 
 ## Install script
 
@@ -94,7 +94,7 @@ crates.io ignores `[patch]`, so rmdv's fork of `iced_selection`
 crate, `rmdv-iced-selection`, and rmdv depends on it by that name
 (`package = "rmdv-iced-selection"` in `Cargo.toml`, still built from the
 vendored path locally). The package `include` list keeps the upload to what a
-build needs (about 7 MB compressed; the limit is 10 MB).
+build needs (about 8 MB compressed; the limit is 10 MB).
 
 Notes for users:
 
@@ -114,3 +114,85 @@ Publishing (owner, per release, after the release tag):
 3. `cargo publish` from the repository root (on the release tag's commit).
 
 `cargo package --list` shows exactly what will be uploaded.
+
+## winget (Windows)
+
+winget installs from manifests in the public repository
+[microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs), so there is
+nothing to host. Once the first manifest is merged there, users install with:
+
+    winget install minchenlee.rmdv
+
+The manifest points at the setup program on the GitHub release. winget accepts
+unsigned installers: it checks the SHA-256 and scans the file, during
+submission and with Microsoft Defender after a test install.
+
+- `packaging/winget/*.yaml.in`: the templates of the three files winget wants.
+- `scripts/render-winget-manifest.sh VERSION OUT_DIR`: fills in the version and
+  the checksum from the release's `SHA256SUMS`.
+- `.github/workflows/winget.yml`: when these files change, installs the latest
+  release from the rendered manifest on Windows, runs it, and uninstalls it.
+
+An install from winget's catalogue should show no SmartScreen window: winget
+marks a file whose checksum matches the catalogue as trusted. An install from a
+local manifest file (`winget install --manifest`) does show it while the setup
+program is unsigned, and waits until someone chooses "More info", "Run anyway".
+
+`winget uninstall` opens the uninstaller's window, because the setup program
+registers no silent uninstall command.
+
+The first version to submit is v0.14.1. Up to v0.14.0, `rmdv.exe` needs the
+Visual C++ runtime, which neither the setup program nor this manifest brings.
+
+Submitting (owner, per release, after the release is published):
+
+1. Render: `scripts/render-winget-manifest.sh 0.14.1 out`.
+2. In a fork of `microsoft/winget-pkgs`, add the rendered folder at the same
+   path (`manifests/m/minchenlee/rmdv/VERSION/`) on a new branch. One pull
+   request holds one version and nothing else. GitHub's website can do all of
+   it with "Add file"; no Windows machine is needed.
+3. Open the pull request to `master` and fill in its checklist. The first time,
+   sign Microsoft's contributor agreement when the bot asks.
+4. Watch the labels. A pull request without a reply is closed after about a
+   week. For `Validation-Defender-Error`, send the setup program to
+   <https://www.microsoft.com/wdsi/filesubmission> as a false positive.
+
+## Windows code signing
+
+The Windows files are not signed, so SmartScreen warns about a downloaded
+setup program. State on 2026-12-30:
+
+| Way | Open to this project | Cost | SmartScreen |
+| --- | --- | --- | --- |
+| [Microsoft Store, MSIX](https://learn.microsoft.com/windows/apps/package-and-deploy/code-signing-options) | Yes; needs an MSIX package | Free | No warning; the Store signs the package |
+| [SignPath Foundation](https://signpath.org/terms) | Meets most rules, but likely too little known today | Free | Reputation builds up over time |
+| [Certum Open Source](https://shop.certum.eu/open-source-code-signing-on-simplysign.html) | Yes, for an individual after an identity check | From €49 | Reputation builds up over time |
+| Azure Artifact Signing | No: individuals only in the USA and Canada | About $10 a month | Reputation builds up over time |
+
+SignPath's rules against this repository:
+
+| Rule | State |
+| --- | --- |
+| OSI license, no proprietary parts | Met: MIT, and every crate in the Windows build has an open source license |
+| Maintained, released, described on its download page | Met |
+| Builds come from public CI | Met: `release.yml` on GitHub's runners |
+| Can be uninstalled | Met: the setup program registers an uninstaller |
+| Known well enough ("verifiable reputation") | Open: this is the usual reason for a refusal. Reviewers ask for independent articles, reviews and discussions, not only stars |
+| Product name and version in every signed file | Met from v0.14.1: `build.rs` gives `rmdv.exe` its icon, name and version |
+| "Code signing policy" on the home page and download pages, with roles and privacy | Open: draft below |
+| Two-factor sign-in on GitHub and SignPath | Owner to confirm |
+| Each release approved by hand | Changes the release: publishing waits for the owner's approval in SignPath |
+
+Signing also needs `rmdv.exe` signed before the setup program is made, and the
+setup program signed before `SHA256SUMS` and `latest.json` are written.
+
+Draft policy, to publish only once SignPath accepts the project:
+
+> **Code signing policy.** Free code signing provided by SignPath.io,
+> certificate by SignPath Foundation. Committer, reviewer and approver:
+> [minchenlee](https://github.com/minchenlee).
+>
+> **Privacy.** rmdv collects no personal data and has no telemetry. It uses the
+> network for two things: it asks GitHub for the latest version at launch and
+> every six hours, and it loads remote images that a document links to.
+> `rmdv --offline` turns both off.
