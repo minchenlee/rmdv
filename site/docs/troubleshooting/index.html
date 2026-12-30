@@ -118,11 +118,11 @@
 <tr><td>Windows</td><td><code>%APPDATA%\rmdv</code></td><td><code>%LOCALAPPDATA%\rmdv</code></td></tr></tbody></table></div>
 <h2 id="common-problems">Common problems</h2>
 <h3 id="a-file-is-not-in-the-list">A file is not in the list</h3>
-<ul><li>rmdv lists only <a href="/docs/formats/">the types it can open</a>.</li>
+<ul><li>rmdv lists documents, not code, logs or images. <a href="/docs/formats/">Supported files</a> says which it lists and how to open the others.</li>
 <li>Files and folders that start with a dot are hidden. <span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>.</kbd></span> shows them.</li>
 <li>In very large folders, rmdv stops at 5,000 files, and <span class="cap"><kbd data-mod>⌘</kbd><kbd>P</kbd></span> looks 8 folders deep. Open a smaller folder inside it.</li></ul>
 <h3 id="i-cannot-type-in-a-file">I cannot type in a file</h3>
-<p>PDF and CSV files are read-only. For JSON, YAML, TOML and TeX, use the source view (<span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>E</kbd></span>).</p>
+<p>PDF, CSV, HTML, code and image files are read-only. For JSON, YAML, TOML, TeX and plain text, use the source view (<span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>E</kbd></span>).</p>
 <h3 id="a-pdf-is-blank">A PDF is blank</h3>
 <p>It is probably a scan, which has no text in it. If rmdv on Windows says that it needs <code>pdfium.dll</code>, <a href="/docs/install/#windows">use the installer</a> instead of the single <code>rmdv.exe</code>.</p>
 <h3 id="the-terminal-does-not-find-rmdv">The terminal does not find rmdv</h3>

@@ -172,6 +172,10 @@ fn pdf_with(
             "--disable-sync",
             "--disable-background-networking",
             "--disable-component-update",
+            // The throwaway profile holds no secrets. Without these, the browser
+            // may ask for the macOS keychain or a Linux keyring in a dialog.
+            "--use-mock-keychain",
+            "--password-store=basic",
             "--no-pdf-header-footer",
             "--generate-pdf-document-outline",
         ])

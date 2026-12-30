@@ -126,6 +126,10 @@ fn export_writes_a_pdf_and_leaves_other_pdfs_alone() {
     let made = std::fs::read_to_string(&pdf).unwrap();
     assert!(made.contains("http://127.0.0.1:") && made.contains("--host-resolver-rules"));
     assert!(
+        made.contains("--use-mock-keychain") && made.contains("--password-store=basic"),
+        "the browser must not ask for the keychain"
+    );
+    assert!(
         export(&browser, &["--pdf"]).status.success(),
         "its own PDF is replaced"
     );

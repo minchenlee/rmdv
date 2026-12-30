@@ -835,6 +835,12 @@ impl Palette {
         }
     }
 
+    /// Line around a segmented control. Nothing is filled inside it, so it is
+    /// stronger than other control borders.
+    pub fn segment_outline(&self) -> Color {
+        self.ink(if self.is_dark() { 0.24 } else { 0.22 })
+    }
+
     /// Fill of text inputs: a faint lift in dark themes, white in light ones.
     pub fn field(&self) -> Color {
         if self.is_dark() {
@@ -1109,15 +1115,14 @@ pub mod radius {
     pub const XS: f32 = 4.0;
     /// Controls and list rows.
     pub const SM: f32 = 6.0;
-    /// Segmented-control tracks: `SM` segments plus their 2 px inset.
-    pub const TRACK: f32 = 8.0;
     /// Code blocks, toasts, popovers, and floating islands.
     pub const MD: f32 = 10.0;
     /// Markdown table frames: a little softer than code blocks.
     pub const TABLE: f32 = 12.0;
     /// Dialogs, pickers, centered cards, and the shortcuts sheet.
     pub const LG: f32 = 16.0;
-    /// Fully rounded ends for chips, capsule buttons, and scrollbar thumbs.
+    /// Fully rounded ends for chips, capsule buttons, segmented controls, and
+    /// scrollbar thumbs.
     pub const PILL: f32 = 999.0;
 }
 

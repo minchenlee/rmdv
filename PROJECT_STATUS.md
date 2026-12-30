@@ -1,27 +1,27 @@
 # rmdv — project status
 
-Last verified: 2026-12-30 (Asia/Taipei), against `origin/main@acc7302`
+Last verified: 2026-12-30 (Asia/Taipei), against `origin/main@c367dc5`
 Stale after: 7 days
 Canonical repository: `~/Documents/GitHub/mdv`
 Expected branch / HEAD / PR: start new work from the live `origin/main`.
-Release in progress: `v0.14.1`. It is published once the tag and the GitHub
-release `v0.14.1` exist; check both. It holds the marks of other note apps on the
-editable page (MDV-081, #170), smooth jumps and the swipe there (MDV-083, #164
-and #171), wide tables that scroll sideways (MDV-091, #174), diagram labels and PDFs without text (MDV-082
-and MDV-003, #161), text in zoomed SVG images (MDV-089, #165), and the fixes to
-`rmdv.exe` with the winget manifest (MDV-088, #160); notes:
-[`docs/releases/v0.14.1-release-notes.md`](docs/releases/v0.14.1-release-notes.md).
-Release before it: `v0.14.0` → `de0a6a3` (2026-12-24, Release run 51632608635).
-`Cargo.toml` on `main` is `0.14.1`.
+Release in progress: `v0.15.0`. It is published once the tag and the GitHub
+release `v0.15.0` exist; check both. It holds PDF export and printing (MDV-084,
+#168), PDF files on Windows and pasted images on Linux and Windows (MDV-085,
+#163), web pages, text, code and images for reading (MDV-086, #169), large
+folders and the highlight cache (MDV-087 and MDV-002, #166), and the outlined
+switches (MDV-090, #173); notes:
+[`docs/releases/v0.15.0-release-notes.md`](docs/releases/v0.15.0-release-notes.md).
+Release before it: `v0.14.1` → `c367dc5` (2026-12-30, Release run 52719129999).
+`Cargo.toml` on `main` is `0.15.0`.
 Authority: This is a routing snapshot. Verify Git, GitHub, runtime identity, and
 manual evidence before mutation.
 
 ## Current outcome
 
-- The previous snapshot (v0.14.0) is archived in
-  [`docs/status-history/2026-12-24-v0.14.0-project-status.md`](docs/status-history/2026-12-24-v0.14.0-project-status.md).
-- The website text on `main` describes v0.14.1. Deploy it only after the
-  release is published: its download links name v0.14.1. Check the live site
+- The previous snapshot (v0.14.1) is archived in
+  [`docs/status-history/2026-12-30-v0.14.1-project-status.md`](docs/status-history/2026-12-30-v0.14.1-project-status.md).
+- The website text on `main` describes v0.15.0. Deploy it only after the
+  release is published: its download links name v0.15.0. Check the live site
   for what is deployed.
 - Each release adds an entry at the top of both changelog pages.
 
@@ -30,10 +30,14 @@ manual evidence before mutation.
 - `MDV-051` WYSIWYG editing: the only view for Markdown that rmdv can save.
   Left: M6, `.tex` files.
 - `MDV-056` distribution: the Homebrew cask is served from
-  `minchenlee/homebrew-tap`; both crates go to crates.io from the v0.14.1 tag.
-- `MDV-088` Windows: the owner submits the winget manifest after v0.14.1 is
-  published, and picks a way of signing later.
-- Waiting for the v0.14.1 tag before they merge: #163, #166, #168, #169, #173.
+  `minchenlee/homebrew-tap`; `rmdv` is on crates.io since
+  v0.14.1 (with `rmdv-iced-selection` 0.5.0). Publish each release there after
+  its tag.
+- `MDV-088` Windows: the owner submits the winget manifest and picks a way of
+  signing later. The owner has no Windows computer: the `Windows trial`
+  workflow installs rmdv on a runner's desktop and keeps pictures.
+- v0.15.0 had no outside testers, by the owner's decision: problems come in as
+  GitHub issues.
 
 ## Human decisions / blockers
 
@@ -43,7 +47,7 @@ manual evidence before mutation.
 - Visual work needs owner acceptance on device; batch it into one verify
   build per round.
 - `MDV-035` still starts with a design for the owner.
-- crates.io: the owner decided to publish both crates with v0.14.1
+- crates.io: publishing needs the owner's account and go-ahead
   ([`docs/distribution.md`](docs/distribution.md)).
 - GitHub Actions: the repo is public and uses standard runners only, which do
   not consume the owner's (exhausted) private-repo minutes. Keep it that way.
@@ -56,22 +60,23 @@ manual evidence before mutation.
 
 ## Next safe actions
 
-1. Publish v0.14.1, check that the Homebrew tap follows, then deploy the
+1. Publish v0.15.0, check that the Homebrew tap follows, then deploy the
    website.
-2. Publish the crates and submit the winget manifest.
+2. Publish `rmdv` 0.15.0 on crates.io and submit the winget manifest.
 3. Check `MDV-043` (404 page) on the live site.
 
 ## Verification state
 
 ### Verified now (2026-12-30)
 
-- #160, #161, #162, #164, #165, #167, #170, #171, #172 and #174 are in; `Cargo.toml`
-  version is `0.14.1`.
-- The owner tried the jumps, the swipe and the note-app marks in trial builds
-  on macOS.
+- #163, #166, #168, #169 and #173 are in; `Cargo.toml` version is `0.15.0`.
+- The full Linux test run passes on the release branch.
+- The owner tried the switches and a large folder in a trial build on macOS.
 
 ### Not verified / follow-up
 
+- PDF export was not tried on Windows with every browser, nor with Chromium from
+  the snap store. Pasting images was not tried on GNOME with Wayland.
 - The console window fix was tried on Windows Server 2025 only. Windows 10 and
   Windows 11 before 24H2 may flash a window at the start.
 - The change marks and the older encodings were not tried by hand on Windows;

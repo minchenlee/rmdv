@@ -2,7 +2,7 @@
 
 > Native Rust desktop Markdown viewer with Mermaid diagrams, LaTeX math, mind-map mode, and agent-controllable IPC. Free, MIT-licensed. No Electron, no browser, no runtime.
 
-rmdv (Rust Markdown Viewer) is a read-focused desktop app for macOS, Windows, and Linux. It renders Markdown files, Mermaid and Graphviz DOT diagrams, block LaTeX math, and JSON/YAML/TOML mind maps using a pure-Rust GUI stack (Iced 0.14). On macOS and Linux, text PDFs can be extracted locally to Markdown via PDFium. Its scriptable IPC socket lets programs and AI agents (Claude Code, Codex, Cursor, shell scripts) drive the running window — open files, scroll to sections, switch view modes, take screenshots — through the `rmdv` CLI returning one-line JSON.
+rmdv (Rust Markdown Viewer) is a read-focused desktop app for macOS, Windows, and Linux. It renders Markdown files, Mermaid and Graphviz DOT diagrams, block LaTeX math, and JSON/YAML/TOML mind maps using a pure-Rust GUI stack (Iced 0.14). Text PDFs are extracted locally to Markdown via PDFium. Web pages, plain text, code and images open for reading. Its scriptable IPC socket lets programs and AI agents (Claude Code, Codex, Cursor, shell scripts) drive the running window — open files, scroll to sections, switch view modes, take screenshots — through the `rmdv` CLI returning one-line JSON.
 
 ## How it is built
 
@@ -21,7 +21,7 @@ rmdv is built with AI (Claude Code and Codex). A human sets direction, tests, re
 ## Source and releases
 
 - [GitHub repository](https://github.com/minchenlee/rmdv): Source code, issue tracker, pull requests. MIT license.
-- [Releases](https://github.com/minchenlee/rmdv/releases): Pre-built binaries for macOS, Linux, and Windows with published SHA-256 checksums. Latest: v0.14.1 (2026-12-30).
+- [Releases](https://github.com/minchenlee/rmdv/releases): Pre-built binaries for macOS, Linux, and Windows with published SHA-256 checksums. Latest: v0.15.0 (2026-12-30).
 - [Changelog](https://rmdv.mclee.dev/changelog/): What each version brings, in plain words.
 
 ## Key facts
@@ -60,6 +60,8 @@ Measured on a MacBook Air (Apple M2, 16 GB) on 2026-12-22, on a development buil
   reader and Document Mindmap depth fold ⌘K 0–6
 - Edit in place: click into the page and type; the file stays plain Markdown and saves itself
 - Markdown source view (⌘⇧E) that keeps the cursor in place
+- Export to PDF and HTML, and print: in the app, or with `rmdv export notes.md --pdf`
+- Opens web pages (as text), plain text, code and images for reading
 - Opens and saves notes in Big5, GB18030, UTF-16 and other older encodings
 - IPC CLI: `rmdv open <path>`, `rmdv goto --line N`, `rmdv goto --section <name>`, `rmdv mode mindmap`, `rmdv current`, `rmdv list-sections <path>`; all return one-line JSON
 
@@ -77,8 +79,8 @@ rmdv focuses on reading Markdown files and navigating their structure. Consider 
 
 - macOS: download the `.dmg` (Apple Silicon or Intel) from https://github.com/minchenlee/rmdv/releases and drag rmdv to Applications. Open the app and run `Install CLI` from the command palette to expose the `rmdv` CLI in `/usr/local/bin`.
 - Linux: download the x86_64 AppImage from the same page, `chmod +x` it, and run. Use `Install CLI` from the command palette to create `~/.local/bin/rmdv`; add `~/.local/bin` to `PATH` if needed.
-- Windows: download `rmdv_*_x64-setup.exe` (installer) or `rmdv.exe` (portable) from the same page. They are not code-signed. PDF files are not supported on Windows.
-- From source: install Rust 1.95+ from https://rustup.rs, then `git clone https://github.com/minchenlee/rmdv && cd rmdv && cargo build --release`. Windows builds use `cargo build --release --no-default-features` because PDF extraction is macOS/Linux only.
+- Windows: download `rmdv_*_x64-setup.exe` (installer) or `rmdv.exe` (portable) from the same page. They are not code-signed. Reading PDF files needs the installer, which brings the PDFium library.
+- From source: install Rust 1.95+ from https://rustup.rs, then `git clone https://github.com/minchenlee/rmdv && cd rmdv && cargo build --release`. The build downloads PDFium for reading PDF files; `--no-default-features` leaves it out.
 
 ## Author and license
 
