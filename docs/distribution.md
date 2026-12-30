@@ -94,7 +94,7 @@ crates.io ignores `[patch]`, so rmdv's fork of `iced_selection`
 crate, `rmdv-iced-selection`, and rmdv depends on it by that name
 (`package = "rmdv-iced-selection"` in `Cargo.toml`, still built from the
 vendored path locally). The package `include` list keeps the upload to what a
-build needs (about 7 MB compressed; the limit is 10 MB).
+build needs (about 8 MB compressed; the limit is 10 MB).
 
 Notes for users:
 

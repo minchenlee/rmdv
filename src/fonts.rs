@@ -37,16 +37,19 @@
 //! its own word, so OpenType pair kerning cannot do this.
 
 const TC_REGULAR: &[u8] = include_bytes!("assets/fonts/NotoSansTC-Regular.ttf");
-/// The regular CJK faces, for drawings that rmdv rasterizes itself.
-pub const CJK_REGULAR: [&[u8]; 2] = [TC_REGULAR, SC_REGULAR];
 const SC_REGULAR: &[u8] = include_bytes!("assets/fonts/NotoSansSC-Regular.otf");
+const UI_REGULAR: &[u8] = include_bytes!("assets/fonts/Inter-Variable.ttf");
+const MONO_REGULAR: &[u8] = include_bytes!("assets/fonts/JetBrainsMono-Regular.otf");
+/// The regular faces, for drawings that rmdv rasterizes itself. The system's
+/// fonts may hold none that a drawing asks for, nor any with hanzi.
+pub const DRAWING: [&[u8]; 4] = [TC_REGULAR, SC_REGULAR, UI_REGULAR, MONO_REGULAR];
 
 pub const BUNDLED: [&[u8]; 13] = [
-    include_bytes!("assets/fonts/Inter-Variable.ttf"),
+    UI_REGULAR,
     include_bytes!("assets/fonts/Inter-Medium.ttf"),
     include_bytes!("assets/fonts/Inter-SemiBold.ttf"),
     include_bytes!("assets/fonts/Inter-Bold.ttf"),
-    include_bytes!("assets/fonts/JetBrainsMono-Regular.otf"),
+    MONO_REGULAR,
     include_bytes!("assets/fonts/lucide.ttf"),
     TC_REGULAR,
     include_bytes!("assets/fonts/NotoSansTC-Bold.ttf"),
@@ -96,6 +99,9 @@ pub fn trim_shaped_runs() {
 
 /// The family inline math is set in.
 pub const MATH_FAMILY: &str = iced_selection::selection::MATH_FAMILY;
+
+/// The family the interface and documents are set in.
+pub const UI_FAMILY: &str = "Inter";
 
 /// The face code is set in, everywhere: the bundled JetBrains Mono. The
 /// generic monospace family differs on every system (Menlo, DejaVu, Courier).
