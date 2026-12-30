@@ -137,6 +137,9 @@ marks a file whose checksum matches the catalogue as trusted. An install from a
 local manifest file (`winget install --manifest`) does show it while the setup
 program is unsigned, and waits until someone chooses "More info", "Run anyway".
 
+`winget uninstall` opens the uninstaller's window, because the setup program
+registers no silent uninstall command.
+
 The manifest asks for the Visual C++ runtime, because `rmdv.exe` loads
 `VCRUNTIME140.dll` and the setup program does not bring it. Drop the
 dependency if a release links the runtime statically.

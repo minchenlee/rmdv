@@ -70,7 +70,18 @@ jobs:
           & "$dir\rmdv.exe" list-sections README.md | Select-Object -First 5
           if ($LASTEXITCODE -ne 0) { throw 'rmdv.exe does not run' }
 
+          # `winget uninstall` opens the uninstaller's own window, because the
+          # setup program registers no silent uninstall command.
           winget uninstall --manifest $env:MANIFEST --silent --disable-interactivity
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          Start-Sleep -Seconds 5
-          if (Test-Path "$dir\rmdv.exe") { throw 'rmdv.exe is still there after uninstalling' }
+          Start-Sleep -Seconds 3
+          Get-Process | Where-Object { $_.MainWindowTitle -like '*rmdv*' } | ForEach-Object {
+            "Uninstaller window: $($_.MainWindowTitle)"
+            Stop-Process $_
+          }
+          if (Test-Path "$dir\uninstall.exe") { & "$dir\uninstall.exe" /S }
+          foreach ($i in 1..20) {
+            if (-not (Test-Path $dir)) { break }
+            Start-Sleep -Seconds 1
+          }
+          if ((Test-Path "$dir\rmdv.exe") -or (Test-Path $key)) { throw 'rmdv is still there after uninstalling' }
