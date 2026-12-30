@@ -4,8 +4,8 @@ Last verified: 2026-12-24 (Asia/Taipei), against `origin/main@b34c2fd`
 Stale after: 7 days
 Canonical repository: `~/Documents/GitHub/mdv`
 Expected branch / HEAD / PR: start new work from the live `origin/main`.
-Release in progress: `v0.14.0`, approved by the owner on 2026-12-24. It is
-published once the tag and the GitHub release `v0.14.0` exist; check both. It
+Latest release: `v0.14.0` → `de0a6a3` (published 2026-12-24, Release run
+51632608635). It
 holds the change marks (MDV-077, #148), one Mindmap (MDV-078, #149), the source
 view (MDV-076, #147), the removal of the plain reading mode (MDV-079, #150) and
 older encodings and platform names (MDV-080, #151); notes:
@@ -29,7 +29,8 @@ manual evidence before mutation.
 
 - `MDV-051` WYSIWYG editing: the only view for Markdown that rmdv can save.
   Left: M6, `.tex` files.
-- `MDV-056` distribution: the Homebrew tap and crates.io are not live.
+- `MDV-056` distribution: the Homebrew cask is served from
+  `minchenlee/homebrew-tap`; crates.io is not live.
 - Ready P2 backlog items with active plans: `MDV-002` (byte-bounded
   `HlCache`) and `MDV-003` (image-only PDF feedback).
 
@@ -41,8 +42,7 @@ manual evidence before mutation.
 - Visual work needs owner acceptance on device; batch it into one verify
   build per round.
 - `MDV-035` still starts with a design for the owner.
-- Homebrew: PR #126, the tap `minchenlee/homebrew-tap` and the secret
-  `HOMEBREW_TAP_TOKEN` wait for the owner. crates.io publishing does too
+- crates.io publishing waits for the owner
   ([`docs/distribution.md`](docs/distribution.md)).
 - GitHub Actions: the repo is public and uses standard runners only, which do
   not consume the owner's (exhausted) private-repo minutes. Keep it that way.
@@ -55,9 +55,8 @@ manual evidence before mutation.
 
 ## Next safe actions
 
-1. Publish v0.14.0, then deploy the website.
+1. Deploy the website with the Homebrew line shown.
 2. Check `MDV-043` (404 page) on the live site.
-3. Finish the Homebrew tap (PR #126).
 
 ## Verification state
 
