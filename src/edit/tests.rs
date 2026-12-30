@@ -2555,3 +2555,155 @@ fn rich_block_ops_edit_drop_depth_by_cursor_x() {
     assert_eq!(eof_out.depth, Some(0));
     assert!((eof_out.line_x - col_eof).abs() < 0.1);
 }
+
+// ---- tables wider than the page ----------------------------------------
+
+/// A plain table of `cols` columns with text above and below it, its key and
+/// the part of it that shows.
+fn wide_table(cols: usize) -> (Harness, RowKey, Rectangle) {
+    let mut d = doc(&format!("above\n\nbelow{}\n", "\n\nfiller".repeat(60)));
+    let mut runs = Vec::new();
+    for k in 0..cols * 2 {
+        if k > 0 {
+            let sep = char::from(super::rows::TABLE_SEP).to_string();
+            runs.push((sep, InlineStyle::default()));
+        }
+        runs.push((format!("cell {k}"), InlineStyle::default()));
+    }
+    let role = TextRole::Table { cols: cols as u16 };
+    d.rows.insert(1, RowSpec::rich(9_000, role, runs));
+    let mut h = Harness::from_doc(d);
+    // One frame, so the page knows its size.
+    h.shot();
+    let key = h.key(1);
+    let frame = {
+        let inner = h.m.view.0.borrow();
+        inner.table_bounds_rect(1).expect("table")
+    };
+    (h, key, frame)
+}
+
+fn hscroll(h: &Harness) -> (f32, f32) {
+    let inner = h.m.view.0.borrow();
+    (inner.rows[1].hscroll, inner.max_hscroll(1))
+}
+
+#[test]
+fn a_table_wider_than_the_page_scrolls_sideways() {
+    let (mut h, key, frame) = wide_table(16);
+    let (at_start, max) = hscroll(&h);
+    assert!(at_start == 0.0 && max > 200.0, "{max}");
+    // It stays in the reading column instead of running off the window.
+    let column = h.m.view.column_w();
+    assert!((frame.width - column).abs() < 0.5, "{frame:?} in {column}");
+    let first = h.shot();
+    let beside = Rectangle::new(
+        Point::new(frame.x + frame.width + 1.0, frame.y),
+        // Up to the page's own scroll bar.
+        Size::new(SIZE.width - 12.0 - frame.x - frame.width, frame.height),
+    );
+    assert!(beside.width > 10.0);
+    assert_eq!(ink(&first, beside), 0, "nothing past the frame");
+
+    // A sideways gesture moves the table, not the page.
+    h.wheel(frame.center(), -120.0, -10.0);
+    assert_eq!(hscroll(&h).0, 120.0);
+    assert_eq!(h.m.view.scroll(), 0.0);
+    let moved = h.shot();
+    assert!(changed(&first, &moved, frame) > 0, "other columns show");
+    assert_eq!(ink(&moved, beside), 0, "nothing past the frame");
+    let left = Rectangle::new(
+        Point::new(0.0, frame.y),
+        Size::new(frame.x - 1.0, frame.height),
+    );
+    assert_eq!(ink(&moved, left), 0, "nothing before the frame");
+
+    // It stops at both ends.
+    h.wheel(frame.center(), -1.0e5, 0.0);
+    assert_eq!(hscroll(&h).0, max);
+    h.wheel(frame.center(), 1.0e5, 0.0);
+    assert_eq!(hscroll(&h).0, 0.0);
+
+    // Up and down still scroll the page, and beside the table a sideways
+    // gesture does nothing.
+    h.wheel(frame.center(), -5.0, -40.0);
+    assert_eq!((h.m.view.scroll(), hscroll(&h).0), (40.0, 0.0));
+    let acts = h.wheel(Point::new(frame.center_x(), frame.y - 60.0), -50.0, 0.0);
+    assert!(acts.is_empty(), "{acts:?}");
+    assert!(h.m.view.index_of(key).is_some());
+}
+
+#[test]
+fn a_table_that_fits_does_not_scroll_sideways() {
+    let (mut h, _, frame) = wide_table(3);
+    assert_eq!(hscroll(&h).1, 0.0);
+    let acts = h.wheel(frame.center(), -50.0, 0.0);
+    assert!(acts.is_empty(), "{acts:?}");
+}
+
+#[test]
+fn a_click_and_the_caret_follow_a_table_scrolled_sideways() {
+    let (mut h, key, frame) = wide_table(16);
+    let text = h.m.view.row_text(key);
+    let cell = |byte: usize| {
+        text[..byte]
+            .bytes()
+            .filter(|&b| b == super::rows::TABLE_SEP)
+            .count()
+    };
+    let (_, max) = hscroll(&h);
+
+    // Scrolled to the end, a click at the right side lands in the last cell.
+    h.wheel(frame.center(), -1.0e5, 0.0);
+    let y = frame.y + frame.height * 0.75;
+    h.click(Point::new(frame.x + frame.width - 60.0, y));
+    let caret = h.m.view.caret().expect("caret");
+    assert_eq!((caret.key, cell(caret.byte)), (key, 31));
+    let c = h.m.view.caret_rect().expect("caret box");
+    assert!(frame.contains(c.center()), "{c:?} in {frame:?}");
+    assert_eq!(hscroll(&h).0, max, "a click does not move the table");
+
+    // The caret set in a cell out of sight brings the cell into view, and
+    // so does moving into one.
+    h.m.view.set_caret(Some(TextPos { key, byte: 0 }));
+    assert_eq!(hscroll(&h).0, 0.0);
+    for _ in 0..text.len() {
+        h.m.view.apply(Action::Move {
+            motion: Motion::Right,
+            select: false,
+        });
+        if h.m.view.caret().is_none_or(|c| c.key != key) {
+            break;
+        }
+        let c = h.m.view.caret_rect().expect("caret box");
+        assert!(c.x >= frame.x && c.x <= frame.x + frame.width, "{c:?}");
+    }
+
+    // An edit keeps the place.
+    h.m.view.set_caret(Some(TextPos {
+        key,
+        byte: text.len(),
+    }));
+    let before = hscroll(&h).0;
+    assert!(before > 0.0);
+    let i = h.m.view.index_of(key).unwrap();
+    let mut spec = h.m.view.spec(i).unwrap();
+    if let RowContent::Text { text, runs, .. } = &mut spec.content {
+        text.push('x');
+        runs.push((1, InlineStyle::default()));
+    }
+    h.m.view.replace(key, spec);
+    assert!((hscroll(&h).0 - before).abs() < 1.0);
+}
+
+#[test]
+fn the_bar_of_a_wide_table_drags_it_sideways() {
+    let (mut h, _, frame) = wide_table(16);
+    let thumb = h.m.view.0.borrow().table_thumb(1).expect("thumb");
+    assert!(frame.contains(thumb.center()));
+    let to = Point::new(frame.x + frame.width + 200.0, thumb.center_y());
+    h.drag(thumb.center(), to);
+    let (x, max) = hscroll(&h);
+    assert_eq!(x, max);
+    assert!(h.m.view.caret().is_none(), "no caret from the drag");
+}
