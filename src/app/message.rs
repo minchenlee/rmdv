@@ -24,6 +24,13 @@ pub enum Message {
     ExportHtml,
     /// The export worker finished: the written file, or why it failed.
     ExportHtmlDone(Result<PathBuf, String>),
+    /// Save the open document as a PDF beside it, or show the print dialog
+    /// where no installed browser can make one.
+    ExportPdf,
+    /// Open the print dialog for the open document, in the browser.
+    PrintDocument,
+    /// The PDF or print worker finished.
+    PrintDone(Result<Printed, String>),
     /// Open a file in its default app (an exported page in the browser).
     OpenWithDefaultApp(PathBuf),
     /// Turn offline mode on or off (no remote images, no update check).

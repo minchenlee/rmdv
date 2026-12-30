@@ -25,6 +25,7 @@ library exposes parsers, renderers, workspace models, and the IPC boundary;
   - [`view/`](app/view/) — free view functions (chrome, sidebar, overlays, vault search, widgets)
 - [`theme.rs`](theme.rs) — palettes plus the `radius` and `shadow` tokens; use them instead of literal radii and shadows
 - [`parser.rs`](parser.rs) and [`render.rs`](render.rs) — document AST and widget materialization
+- [`export_html.rs`](export_html.rs) and [`print.rs`](print.rs) — HTML export, and PDF and printing on top of it through an installed browser
 - [`tree.rs`](tree.rs) and [`workspace_mindmap.rs`](workspace_mindmap.rs) — bounded filesystem graph and workspace nodes
 
 ## Architecture and boundaries

@@ -4,8 +4,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>匯出 HTML · rmdv 使用說明</title>
-<meta name="description" content="把一篇筆記變成一個到哪都能打開的 HTML 檔。">
+<title>匯出與列印 · rmdv 使用說明</title>
+<meta name="description" content="把一篇筆記變成一個 HTML 檔或 PDF，或是印出來。">
 <link rel="canonical" href="https://rmdv.mclee.dev/zh-tw/docs/export/">
 <link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/export/">
 <link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/export/">
@@ -13,8 +13,8 @@
 <meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#282c34" media="(prefers-color-scheme: dark)">
 <meta name="color-scheme" content="light dark">
-<meta property="og:title" content="匯出 HTML · rmdv 使用說明">
-<meta property="og:description" content="把一篇筆記變成一個到哪都能打開的 HTML 檔。">
+<meta property="og:title" content="匯出與列印 · rmdv 使用說明">
+<meta property="og:description" content="把一篇筆記變成一個 HTML 檔或 PDF，或是印出來。">
 <meta property="og:url" content="https://rmdv.mclee.dev/zh-tw/docs/export/">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="rmdv">
@@ -73,7 +73,7 @@
 <li><a href="/zh-tw/docs/mindmap/">心智圖</a></li></ul>
 <p>檔案與自動化</p>
 <ul><li><a href="/zh-tw/docs/formats/">支援的檔案</a></li>
-<li><a href="/zh-tw/docs/export/" aria-current="page">匯出 HTML</a></li>
+<li><a href="/zh-tw/docs/export/" aria-current="page">匯出與列印</a></li>
 <li><a href="/zh-tw/docs/cli/">指令列與 AI agent</a></li></ul>
 <p>參考</p>
 <ul><li><a href="/zh-tw/docs/shortcuts/">快捷鍵</a></li>
@@ -92,7 +92,7 @@
 <li><a href="/zh-tw/docs/mindmap/">心智圖</a></li></ul>
 <p>檔案與自動化</p>
 <ul><li><a href="/zh-tw/docs/formats/">支援的檔案</a></li>
-<li><a href="/zh-tw/docs/export/" aria-current="page">匯出 HTML</a></li>
+<li><a href="/zh-tw/docs/export/" aria-current="page">匯出與列印</a></li>
 <li><a href="/zh-tw/docs/cli/">指令列與 AI agent</a></li></ul>
 <p>參考</p>
 <ul><li><a href="/zh-tw/docs/shortcuts/">快捷鍵</a></li>
@@ -101,12 +101,12 @@
 </nav>
 <main id="top">
 <article>
-<h1>匯出 HTML</h1>
-<p class="docs-lead">把一篇筆記變成一個到哪都能打開的 HTML 檔。</p>
+<h1>匯出與列印</h1>
+<p class="docs-lead">把一篇筆記變成一個 HTML 檔或 PDF，或是印出來。</p>
 <p>rmdv 會把一篇筆記寫成一個 HTML 檔，樣式、你電腦上的圖片，以及畫好的圖表和數學式全部包在裡面。頁面裡沒有腳本，任何瀏覽器都能打開。</p>
-<h2 id="from-the-app">從 app 匯出</h2>
+<h2 id="html-from-the-app">從 app 匯出 HTML</h2>
 <p>打開筆記，按 <span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>P</kbd></span>，執行 <strong>Export as HTML</strong>。檔案會存在筆記旁邊，外觀就是你畫面上的主題。</p>
-<h2 id="from-the-command-line">從指令列匯出</h2>
+<h2 id="html-from-the-command-line">從指令列匯出 HTML</h2>
 <div class="doc-code"><pre class="code" data-lang="sh" tabindex="0"><code>rmdv export notes.md</code></pre><button class="copy" type="button" data-done="已複製">複製</button></div>
 <p>這會在筆記旁邊寫出 <code>notes.html</code>，不需要先打開 rmdv。</p>
 <div class="table-scroll" tabindex="0"><table><thead><tr><th scope="col">選項</th><th scope="col">作用</th></tr></thead><tbody><tr><td><code>-o page.html</code></td><td>寫到指定的檔案；<code>-o -</code> 直接輸出到終端機</td></tr>
@@ -118,16 +118,25 @@
 <p>要匯出其他程式產生的 Markdown，用管線接過來：</p>
 <div class="doc-code"><pre class="code" data-lang="sh" tabindex="0"><code>cat notes.md | rmdv export - &gt; notes.html</code></pre><button class="copy" type="button" data-done="已複製">複製</button></div>
 <h2 id="make-a-pdf">做成 PDF</h2>
-<p>rmdv 不會直接輸出 PDF。先匯出 HTML，用瀏覽器打開，再列印成 PDF。</p>
+<p>按 <span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>P</kbd></span>，執行 <strong>Export as PDF</strong>。PDF 會存在筆記旁邊，有頁碼，標題也會變成書籤。從指令列匯出：</p>
+<div class="doc-code"><pre class="code" data-lang="sh" tabindex="0"><code>rmdv export notes.md --pdf</code></pre><button class="copy" type="button" data-done="已複製">複製</button></div>
+<div class="table-scroll" tabindex="0"><table><thead><tr><th scope="col">選項</th><th scope="col">作用</th></tr></thead><tbody><tr><td><code>-o report.pdf</code></td><td>寫到指定的檔案</td></tr>
+<tr><td><code>--paper letter</code></td><td>使用 Letter 紙張，也可以用 <code>a4</code>；預設是你所在地區常用的尺寸</td></tr></tbody></table></div>
+<p>轉成 PDF 的是你電腦上的瀏覽器：Chrome、Edge、Brave 或 Chromium，有哪個就用哪個，不會跳出視窗。都沒有的話，rmdv 會打開預設瀏覽器的列印視窗，讓你選 <strong>另存為 PDF</strong>；指令列則會停下來顯示錯誤。如果瀏覽器裝在特別的位置，把 <code>RMDV_BROWSER</code> 設成它的程式檔。</p>
+<p>PDF 一律是白底淺色。如果你用深色主題，會改用你的淺色主題的配色。摺疊的部分會展開印出，連到其他筆記的連結會變成一般文字。</p>
+<p>rmdv 不會蓋掉不是它做的 PDF。app 會換一個檔名，例如 <code>notes (2).pdf</code>。</p>
+<h2 id="print">列印</h2>
+<p>按 <span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>P</kbd></span>，執行 <strong>Print…</strong>。預設瀏覽器會打開筆記和列印視窗，版面和 PDF 一樣。在 Mac 上，File 選單裡也有 <strong>Print…</strong>。</p>
 </article>
 <nav class="docs-steps" aria-label="上一頁 / 下一頁"><a class="prev" href="/zh-tw/docs/formats/"><span>上一頁</span>支援的檔案</a><a class="next" href="/zh-tw/docs/cli/"><span>下一頁</span>指令列與 AI agent</a></nav>
 <p class="fine"><a href="https://github.com/minchenlee/rmdv/edit/main/docs/user/zh-tw/export.md">在 GitHub 上修改這一頁</a></p>
 </main>
 <nav class="docs-toc" aria-label="這一頁的內容">
 <p>這一頁的內容</p>
-<ul><li><a href="#from-the-app">從 app 匯出</a></li>
-<li><a href="#from-the-command-line">從指令列匯出</a></li>
-<li><a href="#make-a-pdf">做成 PDF</a></li></ul>
+<ul><li><a href="#html-from-the-app">從 app 匯出 HTML</a></li>
+<li><a href="#html-from-the-command-line">從指令列匯出 HTML</a></li>
+<li><a href="#make-a-pdf">做成 PDF</a></li>
+<li><a href="#print">列印</a></li></ul>
 </nav>
 </div>
 

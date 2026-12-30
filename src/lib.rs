@@ -45,6 +45,7 @@ pub mod plain_text;
 pub mod platform;
 pub mod prefs;
 pub mod prepare;
+pub mod print;
 pub mod reading_log;
 pub mod recent;
 pub mod render;

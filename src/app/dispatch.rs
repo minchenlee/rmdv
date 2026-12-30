@@ -280,6 +280,9 @@ impl App {
                 );
                 Task::batch([toast, work])
             }
+            Message::ExportPdf => self.export_pdf(),
+            Message::PrintDocument => self.print_document(),
+            Message::PrintDone(result) => self.print_done(result),
             Message::ExportHtmlDone(result) => match result {
                 Ok(path) => {
                     let name = path

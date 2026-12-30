@@ -175,6 +175,7 @@ mod message;
 mod mindmap_menu;
 mod paths;
 mod preview_worker;
+mod printing;
 mod reader_menu;
 mod reading;
 mod recovery;
@@ -212,6 +213,7 @@ pub use message::Message;
 use paths::*;
 pub use paths::{is_external_link, is_remote_url, line_for_fragment, resolve_image_path, slugify};
 use preview_worker::*;
+pub use printing::Printed;
 use scroll_tasks::*;
 use settings::*;
 #[cfg(test)]
@@ -1167,7 +1169,12 @@ impl App {
 
     /// The current theme's palette before the Soft syntax option.
     fn theme_palette(&self) -> Palette {
-        match &self.theme_id {
+        self.palette_of(&self.theme_id)
+    }
+
+    /// A theme's own palette.
+    fn palette_of(&self, id: &theme::ThemeId) -> Palette {
+        match id {
             theme::ThemeId::Custom(slug) => self
                 .custom_themes
                 .iter()
@@ -3669,6 +3676,8 @@ impl App {
             ("Reopen Closed Tab  ⌘⇧T", Message::TabReopenClosed),
             ("Take Screenshot", Message::TakeScreenshot),
             ("Export as HTML", Message::ExportHtml),
+            ("Export as PDF", Message::ExportPdf),
+            ("Print…", Message::PrintDocument),
             (
                 "Check for Updates",
                 Message::CheckForUpdate { manual: true },
