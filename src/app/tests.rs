@@ -94,8 +94,8 @@ fn sidebar_titlebar_reserve_collapses_only_for_fullscreen() {
 
     #[cfg(not(target_os = "macos"))]
     {
-        assert_eq!(sidebar_titlebar_reserve_for_fullscreen(true), 0.0);
-        assert_eq!(sidebar_titlebar_reserve_for_fullscreen(false), 0.0);
+        assert_eq!(sidebar_titlebar_reserve_for_fullscreen(true), 2.0);
+        assert_eq!(sidebar_titlebar_reserve_for_fullscreen(false), 2.0);
     }
 }
 

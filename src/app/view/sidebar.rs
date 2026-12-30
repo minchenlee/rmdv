@@ -726,7 +726,8 @@ pub(in crate::app) fn indent_guide<'a>(pal: Palette) -> Element<'a, Message> {
 /// Sidebar header padding. On macOS we use `fullsize_content_view`, so the
 /// traffic-light buttons overlay the top-left of the client area whenever the
 /// window is not fullscreen. In fullscreen the buttons are hidden, so the large
-/// reserve collapses to a small top margin for breathing room.
+/// reserve collapses to a small top margin for breathing room. Under a native
+/// title bar, 2 px keep the tabs' outline off the window's edge.
 pub(in crate::app) fn sidebar_titlebar_reserve_for_fullscreen(fullscreen: bool) -> f32 {
     #[cfg(target_os = "macos")]
     {
@@ -739,6 +740,6 @@ pub(in crate::app) fn sidebar_titlebar_reserve_for_fullscreen(fullscreen: bool) 
     #[cfg(not(target_os = "macos"))]
     {
         let _ = fullscreen;
-        0.0
+        2.0
     }
 }
