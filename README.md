@@ -182,6 +182,7 @@ rmdv list-sections path/to/foo.md     # JSON array of headings
 rmdv --pretty list-sections foo.md
 rmdv export notes.md                  # writes notes.html beside it
 rmdv export notes.md -o - > out.html  # or to stdout
+rmdv export notes.md --pdf            # writes notes.pdf beside it
 cat notes.md | rmdv --offline export - > notes.html
 ```
 
@@ -194,6 +195,12 @@ dark theme you chose in Settings. With `--offline`, remote images become links
 and the page makes no network request.
 In the app, **Export as HTML** in the command palette does the same for the
 open document, in the theme on screen, and writes it beside the file.
+
+`rmdv export --pdf` and **Export as PDF** make a PDF with bookmarks and page
+numbers, in a light theme on white. A Chrome, Edge, Brave or Chromium that is
+already installed does the work without showing a window (`RMDV_BROWSER` names
+another one). Without one, the app opens the print dialog of your default
+browser instead, as **Print…** always does.
 
 `--offline` (or `RMDV_OFFLINE=1`) also applies to a running instance: it is
 switched offline before the document is handed over. The CLI only turns
@@ -271,7 +278,7 @@ The [`demo/`](demo) folder is a sample vault exercising every feature: Mermaid, 
 - [x] Code signing (mac notarization)
 - [x] Auto-update
 - [x] Export to HTML
-- [ ] Export to PDF
+- [x] Export to PDF and print
 - [ ] More tree-sitter grammars
 
 ## How this was built

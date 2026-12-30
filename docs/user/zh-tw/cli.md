@@ -54,7 +54,7 @@ git show HEAD:README.md | rmdv -
 
 ## 不需要視窗的指令
 
-`rmdv export` 把筆記寫成 [HTML](export.md)。`rmdv list-sections` 列出檔案裡的標題，以及可以給 `--section` 用的路徑：
+`rmdv export` 把筆記寫成 [HTML 或 PDF](export.md)。`rmdv list-sections` 列出檔案裡的標題，以及可以給 `--section` 用的路徑：
 
 ```sh
 rmdv list-sections notes.md | jq -r '.[].path'

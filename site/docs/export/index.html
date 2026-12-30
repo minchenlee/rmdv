@@ -4,8 +4,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Export to HTML · rmdv documentation</title>
-<meta name="description" content="Turn a note into one HTML file that opens anywhere.">
+<title>Export and print · rmdv documentation</title>
+<meta name="description" content="Turn a note into one HTML file or a PDF, or print it.">
 <link rel="canonical" href="https://rmdv.mclee.dev/docs/export/">
 <link rel="alternate" hreflang="en" href="https://rmdv.mclee.dev/docs/export/">
 <link rel="alternate" hreflang="zh-Hant" href="https://rmdv.mclee.dev/zh-tw/docs/export/">
@@ -13,8 +13,8 @@
 <meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#282c34" media="(prefers-color-scheme: dark)">
 <meta name="color-scheme" content="light dark">
-<meta property="og:title" content="Export to HTML · rmdv documentation">
-<meta property="og:description" content="Turn a note into one HTML file that opens anywhere.">
+<meta property="og:title" content="Export and print · rmdv documentation">
+<meta property="og:description" content="Turn a note into one HTML file or a PDF, or print it.">
 <meta property="og:url" content="https://rmdv.mclee.dev/docs/export/">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="rmdv">
@@ -73,7 +73,7 @@
 <li><a href="/docs/mindmap/">Mindmap</a></li></ul>
 <p>Files and automation</p>
 <ul><li><a href="/docs/formats/">Supported files</a></li>
-<li><a href="/docs/export/" aria-current="page">Export to HTML</a></li>
+<li><a href="/docs/export/" aria-current="page">Export and print</a></li>
 <li><a href="/docs/cli/">Command line and agents</a></li></ul>
 <p>Reference</p>
 <ul><li><a href="/docs/shortcuts/">Keyboard shortcuts</a></li>
@@ -92,7 +92,7 @@
 <li><a href="/docs/mindmap/">Mindmap</a></li></ul>
 <p>Files and automation</p>
 <ul><li><a href="/docs/formats/">Supported files</a></li>
-<li><a href="/docs/export/" aria-current="page">Export to HTML</a></li>
+<li><a href="/docs/export/" aria-current="page">Export and print</a></li>
 <li><a href="/docs/cli/">Command line and agents</a></li></ul>
 <p>Reference</p>
 <ul><li><a href="/docs/shortcuts/">Keyboard shortcuts</a></li>
@@ -101,12 +101,12 @@
 </nav>
 <main id="top">
 <article>
-<h1>Export to HTML</h1>
-<p class="docs-lead">Turn a note into one HTML file that opens anywhere.</p>
+<h1>Export and print</h1>
+<p class="docs-lead">Turn a note into one HTML file or a PDF, or print it.</p>
 <p>rmdv writes a note as one HTML file with everything in it: the styles, your local images, and the diagrams and math as pictures. The page has no scripts and opens in any browser.</p>
-<h2 id="from-the-app">From the app</h2>
+<h2 id="html-from-the-app">HTML from the app</h2>
 <p>Open the note, press <span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>P</kbd></span>, and run <strong>Export as HTML</strong>. rmdv writes the page beside the note, in the theme on your screen.</p>
-<h2 id="from-the-command-line">From the command line</h2>
+<h2 id="html-from-the-command-line">HTML from the command line</h2>
 <div class="doc-code"><pre class="code" data-lang="sh" tabindex="0"><code>rmdv export notes.md</code></pre><button class="copy" type="button" data-done="Copied">Copy</button></div>
 <p>This writes <code>notes.html</code> beside the note. rmdv does not have to be open.</p>
 <div class="table-scroll" tabindex="0"><table><thead><tr><th scope="col">Option</th><th scope="col">Does</th></tr></thead><tbody><tr><td><code>-o page.html</code></td><td>Writes to another file; <code>-o -</code> writes to the terminal</td></tr>
@@ -118,16 +118,25 @@
 <p>To export Markdown from another program, pipe it in:</p>
 <div class="doc-code"><pre class="code" data-lang="sh" tabindex="0"><code>cat notes.md | rmdv export - &gt; notes.html</code></pre><button class="copy" type="button" data-done="Copied">Copy</button></div>
 <h2 id="make-a-pdf">Make a PDF</h2>
-<p>rmdv does not write PDF files. Export to HTML, open the page in a browser, and print it to PDF.</p>
+<p>Press <span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>P</kbd></span> and run <strong>Export as PDF</strong>. rmdv writes the PDF beside the note, with page numbers and with the headings as bookmarks. From the command line:</p>
+<div class="doc-code"><pre class="code" data-lang="sh" tabindex="0"><code>rmdv export notes.md --pdf</code></pre><button class="copy" type="button" data-done="Copied">Copy</button></div>
+<div class="table-scroll" tabindex="0"><table><thead><tr><th scope="col">Option</th><th scope="col">Does</th></tr></thead><tbody><tr><td><code>-o report.pdf</code></td><td>Writes to another file</td></tr>
+<tr><td><code>--paper letter</code></td><td>Uses Letter paper, or <code>a4</code>; the default is the size of your region</td></tr></tbody></table></div>
+<p>A browser makes the PDF without opening a window: Chrome, Edge, Brave or Chromium, whichever is installed. If there is none, rmdv opens the print dialog of your default browser, where you choose <strong>Save as PDF</strong>. The command line stops with an error instead. If your browser is in an unusual place, set <code>RMDV_BROWSER</code> to its program file.</p>
+<p>A PDF is always light on white. If you use a dark theme, it takes the colors of your light theme. Folded parts are printed open, and links to other notes become plain text.</p>
+<p>rmdv never replaces a PDF that it did not make. The app picks another name, such as <code>notes (2).pdf</code>.</p>
+<h2 id="print">Print</h2>
+<p>Press <span class="cap"><kbd data-mod>⌘</kbd><kbd>⇧</kbd><kbd>P</kbd></span> and run <strong>Print…</strong>. Your default browser opens the note with the print dialog, laid out like the PDF. On a Mac, <strong>Print…</strong> is also in the File menu.</p>
 </article>
 <nav class="docs-steps" aria-label="Previous / Next"><a class="prev" href="/docs/formats/"><span>Previous</span>Supported files</a><a class="next" href="/docs/cli/"><span>Next</span>Command line and agents</a></nav>
 <p class="fine"><a href="https://github.com/minchenlee/rmdv/edit/main/docs/user/en/export.md">Edit this page on GitHub</a></p>
 </main>
 <nav class="docs-toc" aria-label="On this page">
 <p>On this page</p>
-<ul><li><a href="#from-the-app">From the app</a></li>
-<li><a href="#from-the-command-line">From the command line</a></li>
-<li><a href="#make-a-pdf">Make a PDF</a></li></ul>
+<ul><li><a href="#html-from-the-app">HTML from the app</a></li>
+<li><a href="#html-from-the-command-line">HTML from the command line</a></li>
+<li><a href="#make-a-pdf">Make a PDF</a></li>
+<li><a href="#print">Print</a></li></ul>
 </nav>
 </div>
 
