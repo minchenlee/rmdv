@@ -18,11 +18,11 @@ how to check that it still does.
   removed once saved or discarded. If one is still there when the document
   opens, a banner offers *Restore Edits* or *Discard*. Either way a copy goes
   to Local History.
-- **View-only files** (`ViewOnly` in `src/app/loading.rs`). A PDF and a CSV are
-  shown as converted text; a file that is not text (a Word document, an image,
-  a damaged file) is shown with `U+FFFD` for what could not be read. That
-  text is not what the file holds, so it cannot be edited and ⌘S never writes
-  it.
+- **View-only files** (`ViewOnly` in `src/app/loading.rs`). A PDF, a CSV and a
+  web page are shown as converted text; a file that is not text (a Word
+  document, a damaged file) is shown with `U+FFFD` for what could not be read.
+  That text is not what the file holds, so it cannot be edited and ⌘S never
+  writes it. Code and images are for reading only, too.
 - **Encodings** (`src/encoding.rs`). A file in Big5, GB18030 (GBK, GB2312),
   UTF-16 or another encoding browsers know is edited like any other and saved
   in the encoding it came in. It opens for editing only if encoding the

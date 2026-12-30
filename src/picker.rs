@@ -22,6 +22,7 @@ pub struct Entry {
     pub name: String,
     pub path: PathBuf,
     pub is_dir: bool,
+    /// A file rmdv opens.
     pub is_md: bool,
 }
 
@@ -81,7 +82,7 @@ impl Picker {
                             return None;
                         }
                         let is_dir = path.is_dir();
-                        let is_md = !is_dir && is_markdown_path(&path);
+                        let is_md = !is_dir && crate::formats::opens(&path);
                         match self.mode {
                             PickerMode::OpenAny => {
                                 if !is_dir && !is_md {
@@ -162,12 +163,21 @@ impl Picker {
     }
 }
 
+/// The documents rmdv lists: in the sidebar, ⌘P, the folder search and the
+/// Mindmap of a folder. It opens more than these ([`crate::formats::opens`]).
 pub fn is_markdown_path(p: &Path) -> bool {
     let ext = p.extension().and_then(|s| s.to_str());
     // PDFs are viewable (extracted to markdown) only when the `pdf` feature is
     // compiled in, so only surface them in the explorer then.
     #[cfg(feature = "pdf")]
     if ext.is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
+        return true;
+    }
+    if ext.is_some_and(|e| {
+        ["mdx", "html", "htm", "txt"]
+            .iter()
+            .any(|known| e.eq_ignore_ascii_case(known))
+    }) {
         return true;
     }
     matches!(
@@ -435,6 +445,12 @@ mod tests {
         assert!(is_markdown_path(Path::new("a.yaml")));
         assert!(!is_markdown_path(Path::new("a.bin")));
         assert!(!is_markdown_path(Path::new("a.png")));
+        // Opened when asked for, but a project's code would bury its notes.
+        assert!(!is_markdown_path(Path::new("a.py")));
+        assert!(!is_markdown_path(Path::new("a.log")));
+        for name in ["a.mdx", "a.html", "A.HTM", "a.txt"] {
+            assert!(is_markdown_path(Path::new(name)), "{name}");
+        }
     }
 
     #[test]
