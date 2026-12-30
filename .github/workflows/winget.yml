@@ -44,8 +44,15 @@ jobs:
           if ($result -notmatch 'Manifest validation succeeded') { exit 1 }
           exit 0
 
+      # winget marks an installer from a local manifest as downloaded from the
+      # internet, so SmartScreen stops the unsigned setup program with a window
+      # nobody can answer here. Installers from winget's own catalogue are
+      # marked as trusted, which this variable stands in for.
       - name: Install, run, uninstall
+        timeout-minutes: 5
         shell: pwsh
+        env:
+          SEE_MASK_NOZONECHECKS: 1
         run: |
           winget settings --enable LocalManifestFiles
           winget install --manifest $env:MANIFEST --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
