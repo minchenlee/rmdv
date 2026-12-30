@@ -35,6 +35,8 @@ pub struct Marks {
     pub italic: bool,
     pub strike: bool,
     pub code: bool,
+    /// Marked text (`==x==`).
+    pub highlight: bool,
     pub link: Option<Arc<str>>,
     /// Delimiter of the italic run (`*x*` or `_x_`).
     pub delim: Delim,
@@ -51,6 +53,7 @@ impl Marks {
             && self.italic == other.italic
             && self.strike == other.strike
             && self.code == other.code
+            && self.highlight == other.highlight
             && self.link == other.link
     }
 
@@ -60,6 +63,7 @@ impl Marks {
             MarkKind::Italic => self.italic,
             MarkKind::Strike => self.strike,
             MarkKind::Code => self.code,
+            MarkKind::Highlight => self.highlight,
         }
     }
 
@@ -84,6 +88,7 @@ impl Marks {
                 }
             }
             MarkKind::Code => self.code = on,
+            MarkKind::Highlight => self.highlight = on,
         }
     }
 }
@@ -95,6 +100,7 @@ pub enum MarkKind {
     Italic,
     Strike,
     Code,
+    Highlight,
 }
 
 /// Text with marks. Run lengths always sum to `text.len()`; no run is empty
