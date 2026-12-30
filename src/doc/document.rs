@@ -1902,6 +1902,28 @@ impl Document {
     /// Enter: splits the node at the caret. In an empty list item, leaves
     /// the list.
     pub fn split(&mut self) -> Option<Change> {
+        // After `![[Note]]` on a line of its own, the note is drawn there.
+        let embeds = self
+            .selection
+            .filter(Selection::is_collapsed)
+            .and_then(|_| {
+                let (i, at) = self.caret_pos()?;
+                let (role, rich) = text_node(&self.nodes[i])?;
+                let whole = role == Role::Paragraph && at == rich.len();
+                (whole && self.format.only_embeds(rich)).then(|| self.nodes[i].id)
+            });
+        let split = self.split_text()?;
+        let Some(i) = embeds.and_then(|id| self.index_of(id)) else {
+            return Some(split);
+        };
+        let mut node = self.nodes[i].clone();
+        node.raw = self.written(&node).into_owned();
+        node.kind = Kind::Opaque;
+        let tx = self.build(i..i + 1, vec![node], self.selection, EditKind::InputRule);
+        Some(split.then(self.apply_at(tx, Instant::now())))
+    }
+
+    fn split_text(&mut self) -> Option<Change> {
         let now = Instant::now();
         let sel = self.selection?;
         let mut change = None;

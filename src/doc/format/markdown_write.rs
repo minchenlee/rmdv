@@ -2263,7 +2263,11 @@ fn inline(
         let piece = m
             .link
             .as_ref()
-            .filter(|u| care != Care::Full || !u.starts_with(WIKI_SCHEME))
+            .filter(|u| {
+                // `![[…]]` reads back as it is (see `fit_links`).
+                let embed = m.form.as_deref().is_some_and(|f| f.by == LinkBy::Embed);
+                care != Care::Full || embed || !u.starts_with(WIKI_SCHEME)
+            })
             .filter(|_| !m.code && alone(s + 1) && (s == 0 || alone(s - 1)))
             .and_then(|url| {
                 let text = &text[range.clone()];
@@ -2274,6 +2278,8 @@ fn inline(
                             && auto_url(text).as_deref() == Some(&**url);
                         own.then(|| format!("<{text}>"))
                     }
+                    Some(LinkBy::Embed) => written_link(url, text, ctx == Context::TableCell)
+                        .map(|link| format!("!{link}")),
                     Some(_) => None,
                     None => written_link(url, text, ctx == Context::TableCell),
                 }

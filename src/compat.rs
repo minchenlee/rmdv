@@ -707,7 +707,7 @@ fn needs_enrich(v: &[Inline]) -> bool {
         || has_split_brackets(v)
 }
 
-fn is_image_url(url: &str) -> bool {
+pub fn is_image_url(url: &str) -> bool {
     let path = url.strip_prefix(WIKI_SCHEME).unwrap_or(url);
     Path::new(path)
         .extension()

@@ -50,6 +50,8 @@ pub enum LinkBy {
     Shortcut(String),
     /// `<url>`: the text is the address.
     Auto,
+    /// `![[Note]]` in a line with other text.
+    Embed,
 }
 
 impl LinkForm {
@@ -57,7 +59,7 @@ impl LinkForm {
     pub fn label(&self) -> Option<&str> {
         match &self.by {
             LinkBy::Label(l) | LinkBy::Collapsed(l) | LinkBy::Shortcut(l) => Some(l),
-            LinkBy::Url | LinkBy::Auto => None,
+            LinkBy::Url | LinkBy::Auto | LinkBy::Embed => None,
         }
     }
 }

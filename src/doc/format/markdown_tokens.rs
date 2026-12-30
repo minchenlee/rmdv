@@ -13,7 +13,8 @@ use pulldown_cmark::{Event as Md, Tag};
 use super::markdown_parse::formula_text;
 use super::Typed;
 
-use crate::compat::{opens_footnote, split_wikilinks, WikiPiece, WIKI_SCHEME};
+use super::markdown_parse::embed_text;
+use crate::compat::{is_image_url, opens_footnote, split_wikilinks, WikiPiece, WIKI_SCHEME};
 use crate::doc::model::Refs;
 use crate::doc::rich::{LinkBy, LinkForm, Marks, Rich};
 
@@ -25,6 +26,8 @@ const NOTE_SCHEME: &str = "#^";
 pub(super) struct Shown {
     pub(super) text: String,
     pub(super) link: Option<String>,
+    /// The link asks for the content of its note (`![[Note]]`).
+    pub(super) embed: bool,
     /// Where `text` stands in the token, character by character.
     label: Option<Range<usize>>,
 }
@@ -243,7 +246,13 @@ fn found_at(text: &str, at: usize, in_link: bool, follows: bool) -> Option<Found
     let before = text[..at].chars().next_back();
     match rest.as_bytes()[0] {
         b'!' if rest.starts_with("![[") && !in_link => {
-            wiki(&rest[1..]).map(|(len, _)| Found::Reader(len + 1))
+            let (len, mut shown) = wiki(&rest[1..])?;
+            if shown.link.as_deref().is_some_and(is_image_url) {
+                return Some(Found::Reader(len + 1));
+            }
+            shown.embed = true;
+            shown.label = shown.label.map(|l| l.start + 1..l.end + 1);
+            Some(Found::Token(len + 1, shown))
         }
         b'^' if rest.starts_with("^[") && !in_link => {
             let opens = if at == 0 {
@@ -278,6 +287,7 @@ fn found_at(text: &str, at: usize, in_link: bool, follows: bool) -> Option<Found
                 let shown = Shown {
                     text: format!("[{label}]"),
                     link: Some(format!("{NOTE_SCHEME}{label}")),
+                    embed: false,
                     label: None,
                 };
                 return Some(Found::Token(len, shown));
@@ -321,6 +331,7 @@ fn plain_shown(text: &str) -> Shown {
     Shown {
         text: text.to_string(),
         link: None,
+        embed: false,
         label: None,
     }
 }
@@ -358,6 +369,7 @@ fn wiki(s: &str) -> Option<(usize, Shown)> {
     let shown = Shown {
         text: label,
         link: Some(url),
+        embed: false,
         label: place,
     };
     Some((len, shown))
@@ -538,6 +550,21 @@ pub(super) fn fit_links(rich: &mut Rich, refs: Option<&Refs>) {
             }
             continue;
         }
+        if form.by == LinkBy::Embed {
+            // `![[Note|text]]` has one style, on one line.
+            let text = &rich.text()[r.clone()];
+            let one = !m.code
+                && rich.runs().any(|(x, _)| x == r)
+                && !rich.breaks().iter().any(|b| r.contains(b))
+                && !rich.hard_breaks().iter().any(|h| r.contains(&h.0));
+            let written = written_link(url, text, false).filter(|_| one);
+            let reads =
+                written.is_some_and(|w| embed_text(&format!("!{w}")).as_deref() == Some(text));
+            if !reads {
+                rich.apply(r, |m| m.form = None);
+            }
+            continue;
+        }
         let Some(label) = form.label() else {
             continue;
         };
@@ -650,7 +677,10 @@ pub(super) fn typed(text: &str, caret: usize, refs: Option<&Refs>) -> Option<Typ
         start,
         text: shown.text,
         link: shown.link,
-        form: None,
+        form: shown.embed.then(|| LinkForm {
+            title: String::new(),
+            by: LinkBy::Embed,
+        }),
         math: None,
     };
     match text[..caret].chars().next_back()? {
@@ -728,4 +758,16 @@ fn typed_formula(text: &str, caret: usize) -> Option<Typed> {
         form: None,
         math: Some(math),
     })
+}
+
+/// The leaf is nothing but `![[Note]]`, or several of them: the reader draws
+/// the notes in its place.
+pub(super) fn only_embeds(rich: &Rich) -> bool {
+    let embed = |m: &Marks| m.form.as_deref().is_some_and(|f| f.by == LinkBy::Embed);
+    let mut found = false;
+    rich.runs().all(|(r, m)| {
+        let it = embed(m);
+        found |= it;
+        it || rich.text()[r].chars().all(char::is_whitespace)
+    }) && found
 }

@@ -143,6 +143,7 @@ struct Step {
 }
 
 const TYPED: &[&str] = &[
+    "![[Note]]",
     "a",
     "x",
     " ",
@@ -580,6 +581,9 @@ fn look(r: &Rich) -> Vec<(char, u8, String)> {
             | (m.highlight as u8) << 4;
         let mut link = m.link.as_deref().unwrap_or_default().to_string();
         link.push_str(m.title());
+        if m.form.as_deref().is_some_and(|f| f.by == LinkBy::Embed) {
+            link.push('!');
+        }
         link.push_str(m.math.as_deref().unwrap_or_default());
         for c in r.text()[range].chars() {
             match c {
@@ -687,6 +691,13 @@ fn view(d: &Document, numbered: &mut bool) -> Vec<String> {
         }
         prev = path.iter().map(key).collect();
         let body = match n.kind() {
+            // Its note is drawn there once it is read again.
+            Kind::Text {
+                role: Role::Paragraph,
+                rich,
+            } if d.format().only_embeds(rich) => {
+                format!("Opaque {:?}", d.block_source(n.id()))
+            }
             Kind::Text { role, rich } => {
                 let empty = look(rich).is_empty();
                 let task = n.task().filter(|_| !empty);
@@ -892,6 +903,7 @@ const SMALL: &[&str] = &[
     "See [the *text*][ref], [Ref] and [ref][].\n\n[ref]: http://r/a \"A title\"\n",
     "- a [link](u \"t\") b\n- <http://auto.link> and [b][x y]\n\n[x y]: <a b.md>\n\nend\n",
     "Let $x^2$ be **$a_1$** or \\(f(x)\\).\n\n# Of $E=mc^2$\n\n> $5 and $6, $\\alpha$中文\n",
+    "See ![[Note]] and ![[N#h|b]] here.\n\n![[Note]]\n\n- ![[a]]\n- ![[b]] c\n\nend\n",
     "| $x_1$ | [ref] |\n|---|---|\n| a $b$ c | [t][ref] |\n\n[ref]: #r\n",
 ];
 

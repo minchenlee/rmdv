@@ -14,7 +14,7 @@ use pulldown_cmark::{
 };
 
 use super::markdown_spell::{Place, Shape};
-use super::markdown_tokens::{is_note, items, Item};
+use super::markdown_tokens::{is_note, items, only_embeds, Item};
 use super::Parsed;
 use crate::compat::{callout_head, html_pieces, BlockTag, CalloutHead, HtmlPiece};
 use crate::doc::model::{
@@ -522,6 +522,12 @@ fn inline_mapped(
                 let mut m = marks.clone();
                 if let Some(url) = shown.link {
                     m.link = Some(url.into());
+                    m.form = shown.embed.then(|| {
+                        Arc::new(LinkForm {
+                            title: String::new(),
+                            by: LinkBy::Embed,
+                        })
+                    });
                 }
                 let at = rich.len();
                 rich.push(&shown.text, &m);
@@ -699,6 +705,22 @@ pub(super) fn formula_text(written: &str) -> Option<String> {
         && !shown.ends_with(char::is_whitespace)
         && !shown.is_empty();
     whole.then_some(shown)
+}
+
+/// The text that `![[Note|text]]` shows.
+pub(super) fn embed_text(written: &str) -> Option<String> {
+    let place = Place {
+        shape: Shape::Block {
+            item: false,
+            quote: false,
+        },
+        refs: None,
+    };
+    let (rich, _) = read_inline(written, place, true)?;
+    let mut runs = rich.runs();
+    let form = runs.next()?.1.form.as_deref();
+    let one = form.is_some_and(|f| f.by == LinkBy::Embed) && runs.next().is_none();
+    one.then(|| rich.text().to_string())
 }
 
 /// The formula `was` with the TeX `tex` in it. `None`: a line of text cannot
@@ -1151,7 +1173,7 @@ impl Walk<'_, '_> {
             self.push(range, prefix_end, kind, syntax);
             return;
         }
-        match inline(self.src, events) {
+        match inline(self.src, events).filter(|r| !only_embeds(r)) {
             Some(rich) => self.push(
                 range,
                 prefix_end,

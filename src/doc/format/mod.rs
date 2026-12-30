@@ -117,6 +117,11 @@ pub trait Format: Send + Sync + std::fmt::Debug {
         self.parse(source, ids)
     }
 
+    /// The text of a paragraph is nothing but notes to draw in its place.
+    fn only_embeds(&self, _rich: &crate::doc::Rich) -> bool {
+        false
+    }
+
     /// The link definitions that `source`, a whole file, holds.
     fn refs(&self, _source: &str) -> Refs {
         Refs::default()

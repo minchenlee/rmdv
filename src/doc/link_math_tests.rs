@@ -212,3 +212,39 @@ fn hostile_links_and_formulas_do_not_hang_or_panic() {
         }
     }
 }
+
+#[test]
+fn an_embedded_note_in_a_line_keeps_its_mark() {
+    let source = "See ![[Note#Part]] and ![[B|text]].\n";
+    assert_eq!(typed(source, 0, "x"), format!("x{source}"));
+    let d = doc(source);
+    let text = d.nodes()[0].rich().unwrap().text().to_string();
+    assert_eq!(text, "See Note > Part and text.");
+    let end = text.len() - 1;
+    assert_eq!(typed(source, end - 1, "x"), source.replace("text", "texxt"));
+}
+
+#[test]
+fn notes_on_lines_of_their_own_are_one_block() {
+    for source in ["![[Note]]\n", "![[A]]\n![[B#c]] ![[d|e]]\n", "- ![[A]]\n"] {
+        assert_eq!(doc(source).nodes()[0].kind(), &Kind::Opaque, "{source}");
+    }
+    // A picture stays what it was; a heading keeps its text.
+    assert!(doc("# ![[Note]]\n").nodes()[0].is_text());
+}
+
+#[test]
+fn enter_after_a_typed_embed_makes_it_a_block() {
+    let mut d = doc("a\n");
+    let id = text_ids(&d)[0];
+    caret(&mut d, id, 1);
+    d.split();
+    type_str(&mut d, "![[Note]]");
+    assert!(d.nodes()[1].is_text());
+    d.split();
+    assert_eq!(d.nodes()[1].kind(), &Kind::Opaque);
+    type_str(&mut d, "b");
+    assert_eq!(d.markdown(), "a\n\n![[Note]]\n\nb\n");
+    while d.undo().is_some() {}
+    assert_eq!(d.markdown(), "a\n");
+}

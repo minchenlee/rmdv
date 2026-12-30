@@ -91,6 +91,10 @@ impl Format for Markdown {
         super::markdown_spell::respell(node, old)
     }
 
+    fn only_embeds(&self, rich: &crate::doc::Rich) -> bool {
+        super::markdown_tokens::only_embeds(rich)
+    }
+
     fn input_rules(&self) -> &[InputRule] {
         super::markdown_write::INPUT_RULES
     }
