@@ -21,7 +21,7 @@ rmdv is built with AI (Claude Code and Codex). A human sets direction, tests, re
 ## Source and releases
 
 - [GitHub repository](https://github.com/minchenlee/rmdv): Source code, issue tracker, pull requests. MIT license.
-- [Releases](https://github.com/minchenlee/rmdv/releases): Pre-built binaries for macOS, Linux, and Windows with published SHA-256 checksums. Latest: v0.15.0 (2026-12-31).
+- [Releases](https://github.com/minchenlee/rmdv/releases): Pre-built binaries for macOS, Linux, and Windows with published SHA-256 checksums. Latest: v0.15.0 (2026-12-30).
 - [Changelog](https://rmdv.mclee.dev/changelog/): What each version brings, in plain words.
 
 ## Key facts
