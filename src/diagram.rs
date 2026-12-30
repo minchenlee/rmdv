@@ -758,8 +758,10 @@ mod tests {
 
     /// `svg` painted when the system has no fonts at all.
     fn raster_without_system_fonts(svg: &str) -> resvg::tiny_skia::Pixmap {
-        let mut opt = resvg::usvg::Options::default();
-        opt.fontdb = Arc::new(with_bundled_fonts(Database::new()));
+        let opt = resvg::usvg::Options {
+            fontdb: Arc::new(with_bundled_fonts(Database::new())),
+            ..Default::default()
+        };
         let tree = resvg::usvg::Tree::from_data(svg.as_bytes(), &opt).unwrap();
         let size = tree.size().to_int_size();
         let mut map = resvg::tiny_skia::Pixmap::new(size.width(), size.height()).unwrap();
