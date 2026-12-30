@@ -2120,7 +2120,8 @@ impl App {
             | Action::Release
             | Action::HoverLink(_)
             | Action::Scroll(_)
-            | Action::ScrollTo(_) => None,
+            | Action::ScrollTo(_)
+            | Action::ScrollTable { .. } => None,
             _ => {
                 rd.table_rows = None;
                 None
@@ -2769,6 +2770,7 @@ impl App {
                     | Action::OpenBlockMenu { .. }
                     | Action::Scroll(_)
                     | Action::ScrollTo(_)
+                    | Action::ScrollTable { .. }
             )
         {
             self.rich.lang = None;
@@ -2849,7 +2851,8 @@ impl App {
                 | Action::RightPress { .. }
                 | Action::OpenBlockMenu { .. }
                 | Action::Scroll(_)
-                | Action::ScrollTo(_) => {
+                | Action::ScrollTo(_)
+                | Action::ScrollTable { .. } => {
                     self.rich.slash = None;
                 }
                 _ => {}
@@ -2902,6 +2905,7 @@ impl App {
                     | Action::OpenBlockMenu { .. }
                     | Action::Scroll(_)
                     | Action::ScrollTo(_)
+                    | Action::ScrollTable { .. }
             )
         {
             self.rich.sel_bar = None;

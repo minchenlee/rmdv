@@ -33,6 +33,14 @@ pub(crate) const TABLE_ADD_ROW_H: f32 = 14.0;
 pub(crate) const TABLE_ADD_ROW_GAP: f32 = 3.0;
 /// A table column grip: a pill straddling the top edge of the header cell.
 pub(crate) const TABLE_COL_GRIP: Size = Size::new(26.0, 10.0);
+/// Space kept between the caret and the side of a table that scrolls
+/// sideways: a cell's padding.
+const TABLE_REVEAL: f32 = 16.0;
+/// The sideways scroll bar of a wide table, inside its bottom edge: its
+/// thickness, its margin and the height of the strip that takes a press.
+pub(crate) const TABLE_BAR_W: f32 = 6.0;
+const TABLE_BAR_MARGIN: f32 = 2.0;
+const TABLE_BAR_HIT: f32 = 10.0;
 
 /// A row or column grip of a table (Min, 2026-12-05): a click opens that
 /// row's or column's menu. The header row has none: a table needs it.
@@ -46,7 +54,7 @@ pub enum TableGrip {
 /// get their embedded child widget.
 const BAND_MARGIN: f32 = 1.0;
 /// Lines one wheel notch scrolls.
-const WHEEL_LINE: f32 = 48.0;
+pub(crate) const WHEEL_LINE: f32 = 48.0;
 /// Space the caret keeps from the viewport edges when it is revealed.
 const REVEAL_MARGIN: f32 = 8.0;
 /// Caret width.
@@ -219,6 +227,11 @@ pub enum Action {
     Scroll(f32),
     /// Scroll so the top of the viewport is at `y` (the scroll bar).
     ScrollTo(f32),
+    /// Scrolls the wide table of row `key` sideways by `dx`.
+    ScrollTable {
+        key: RowKey,
+        dx: f32,
+    },
     Move {
         motion: Motion,
         select: bool,
@@ -320,6 +333,8 @@ pub(crate) struct Row {
     pub gap: f32,
     /// Top of the row's content in document coordinates.
     pub top: f32,
+    /// How far a table wider than the column is scrolled sideways.
+    pub hscroll: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -491,6 +506,7 @@ impl Inner {
             measured: false,
             gap: 0.0,
             top: 0.0,
+            hscroll: 0.0,
         }
     }
 
@@ -543,8 +559,100 @@ impl Inner {
         start..start + self.level_indent(i, depth)
     }
 
-    /// Left edge of row `i`'s text (inside the box of a code row).
+    /// Left edge of row `i`'s text (inside the box of a code row). A table
+    /// scrolled sideways starts left of its frame.
     pub fn row_x(&self, i: usize) -> f32 {
+        self.frame_x(i) - self.rows[i].hscroll
+    }
+
+    /// How far table row `i` can scroll sideways: zero for a table that
+    /// fits, and for any other row.
+    pub fn max_hscroll(&self, i: usize) -> f32 {
+        let grid = self.rows[i].shaped.as_ref().and_then(|s| s.grid.as_ref());
+        let over = grid.map_or(0.0, |g| g.cols.iter().sum::<f32>() - self.row_width(i));
+        // Half a pixel of slack: fitted columns may add up to a hair more.
+        if over > 0.5 {
+            over
+        } else {
+            0.0
+        }
+    }
+
+    /// The part of table row `i` that shows, in widget coordinates, when the
+    /// table is wider than the column.
+    pub fn wide_table_rect(&self, i: usize) -> Option<Rectangle> {
+        (self.max_hscroll(i) > 0.0)
+            .then(|| self.table_bounds_rect(i))
+            .flatten()
+    }
+
+    /// The table under widget-local point `p` that scrolls sideways.
+    pub fn wide_table_at(&self, p: Point) -> Option<usize> {
+        let i = self.row_at(p.y + self.scroll)?;
+        self.wide_table_rect(i)
+            .filter(|r| r.contains(p))
+            .and(Some(i))
+    }
+
+    /// The table whose sideways scroll bar strip is under `p`.
+    pub fn table_bar_at(&self, p: Point) -> Option<usize> {
+        let i = self.wide_table_at(p)?;
+        let r = self.table_bounds_rect(i)?;
+        (p.y >= r.y + r.height - TABLE_BAR_HIT).then_some(i)
+    }
+
+    /// The thumb of table row `i`'s sideways scroll bar.
+    pub fn table_thumb(&self, i: usize) -> Option<Rectangle> {
+        let r = self.wide_table_rect(i)?;
+        let max = self.max_hscroll(i);
+        let track = r.width - 2.0 * TABLE_BAR_MARGIN;
+        let len = (track * r.width / (r.width + max)).max(24.0).min(track);
+        let at = (self.rows[i].hscroll / max).clamp(0.0, 1.0) * (track - len);
+        Some(Rectangle::new(
+            Point::new(
+                r.x + TABLE_BAR_MARGIN + at,
+                r.y + r.height - TABLE_BAR_W - TABLE_BAR_MARGIN,
+            ),
+            Size::new(len, TABLE_BAR_W),
+        ))
+    }
+
+    /// The sideways offset of table row `i` whose thumb starts at `x`.
+    pub fn table_thumb_scroll(&self, i: usize, x: f32) -> Option<f32> {
+        let (r, thumb) = (self.wide_table_rect(i)?, self.table_thumb(i)?);
+        let track = (r.width - 2.0 * TABLE_BAR_MARGIN - thumb.width).max(1.0);
+        let share = (x - r.x - TABLE_BAR_MARGIN) / track;
+        Some(share.clamp(0.0, 1.0) * self.max_hscroll(i))
+    }
+
+    fn set_hscroll(&mut self, i: usize, x: f32) {
+        let x = x.clamp(0.0, self.max_hscroll(i));
+        let by = x - self.rows[i].hscroll;
+        self.rows[i].hscroll = x;
+        // The column Up and Down keep moves with the table.
+        if self.caret.is_some_and(|c| c.row == i) {
+            self.want_x = self.want_x.map(|w| w - by);
+        }
+    }
+
+    /// Scrolls table row `i` sideways so the row-local `x` shows.
+    fn reveal_x(&mut self, i: usize, x: f32) {
+        if self.max_hscroll(i) == 0.0 {
+            return;
+        }
+        let (width, now) = (self.row_width(i), self.rows[i].hscroll);
+        let to = if x < now + TABLE_REVEAL {
+            x - TABLE_REVEAL
+        } else if x > now + width - TABLE_REVEAL {
+            x - width + TABLE_REVEAL
+        } else {
+            return;
+        };
+        self.set_hscroll(i, to);
+    }
+
+    /// Where row `i` starts in the column, whatever its sideways scroll.
+    pub fn frame_x(&self, i: usize) -> f32 {
         let code = if self.rows[i].spec.is_code() {
             text_layout::CODE_PAD_X
         } else {
@@ -662,41 +770,35 @@ impl Inner {
 
     /// The add-column bar of table row `i` in widget coordinates.
     pub fn table_add_rect(&self, i: usize) -> Option<Rectangle> {
-        let row = self.rows.get(i)?;
-        let grid = row.shaped.as_ref()?.grid.as_ref()?;
-        let w: f32 = grid.cols.iter().sum();
-        let rules = grid.rows.len().saturating_sub(1) as f32 * text_layout::TABLE_RULE;
-        let h = grid.rows.iter().sum::<f32>() + rules;
+        let frame = self.table_bounds_rect(i)?;
         Some(Rectangle::new(
-            Point::new(self.row_x(i) + w + TABLE_ADD_GAP, row.top - self.scroll),
-            Size::new(TABLE_ADD_W, h),
+            Point::new(frame.x + frame.width + TABLE_ADD_GAP, frame.y),
+            Size::new(TABLE_ADD_W, frame.height),
         ))
     }
 
     /// The add-row bar below table row `i` in widget coordinates.
     pub fn table_add_row_rect(&self, i: usize) -> Option<Rectangle> {
-        let row = self.rows.get(i)?;
-        let grid = row.shaped.as_ref()?.grid.as_ref()?;
-        let w: f32 = grid.cols.iter().sum();
-        let rules = grid.rows.len().saturating_sub(1) as f32 * text_layout::TABLE_RULE;
-        let h = grid.rows.iter().sum::<f32>() + rules;
+        let frame = self.table_bounds_rect(i)?;
         Some(Rectangle::new(
-            Point::new(self.row_x(i), row.top - self.scroll + h + TABLE_ADD_ROW_GAP),
-            Size::new(w, TABLE_ADD_ROW_H),
+            Point::new(frame.x, frame.y + frame.height + TABLE_ADD_ROW_GAP),
+            Size::new(frame.width, TABLE_ADD_ROW_H),
         ))
     }
 
-    /// The full outer frame of table row `i` in widget coordinates.
+    /// The outer frame of table row `i` in widget coordinates: all of it, or
+    /// the part that shows when it is wider than the column.
     pub fn table_bounds_rect(&self, i: usize) -> Option<Rectangle> {
         let (at, grid) = self.table_frame(i)?;
-        let w: f32 = grid.cols.iter().sum();
+        let at = Point::new(self.frame_x(i), at.y);
+        let w = grid.cols.iter().sum::<f32>() - self.max_hscroll(i);
         let rules = grid.rows.len().saturating_sub(1) as f32 * text_layout::TABLE_RULE;
         let h = grid.rows.iter().sum::<f32>() + rules;
         Some(Rectangle::new(at, Size::new(w, h)))
     }
 
-    /// The top left of table row `i`'s frame in widget coordinates, and its
-    /// grid.
+    /// The top left of table row `i`'s grid in widget coordinates (left of
+    /// its frame when scrolled sideways), and the grid.
     fn table_frame(&self, i: usize) -> Option<(Point, &text_layout::TableGrid)> {
         let row = self.rows.get(i)?;
         let grid = row.shaped.as_ref()?.grid.as_ref()?;
@@ -717,20 +819,26 @@ impl Inner {
                     at.y + grid.rows[..r].iter().sum::<f32>() + r as f32 * text_layout::TABLE_RULE;
                 let h = grid.rows[r].min(HANDLE_H);
                 Some(Rectangle::new(
-                    Point::new(at.x - HANDLE_GAP - HANDLE_W, y + (grid.rows[r] - h) * 0.5),
+                    Point::new(
+                        self.frame_x(i) - HANDLE_GAP - HANDLE_W,
+                        y + (grid.rows[r] - h) * 0.5,
+                    ),
                     Size::new(HANDLE_W, h),
                 ))
             }
             TableGrip::Col(c) => {
                 let w = *grid.cols.get(c)?;
                 let x = at.x + grid.cols[..c].iter().sum::<f32>();
-                Some(Rectangle::new(
+                let grip = Rectangle::new(
                     Point::new(
                         x + (w - TABLE_COL_GRIP.width) * 0.5,
                         at.y - TABLE_COL_GRIP.height * 0.5,
                     ),
                     TABLE_COL_GRIP,
-                ))
+                );
+                // A column scrolled out of the frame has none.
+                let frame = self.table_bounds_rect(i)?;
+                (grip.x >= frame.x && grip.x + grip.width <= frame.x + frame.width).then_some(grip)
             }
         }
     }
@@ -742,19 +850,20 @@ impl Inner {
         let total_w: f32 = grid.cols.iter().sum();
         let rules = grid.rows.len().saturating_sub(1) as f32 * text_layout::TABLE_RULE;
         let total_h = grid.rows.iter().sum::<f32>() + rules;
-        match grip {
+        let rect = match grip {
             TableGrip::Row(r) => {
                 let h = *grid.rows.get(r)?;
                 let y =
                     at.y + grid.rows[..r].iter().sum::<f32>() + r as f32 * text_layout::TABLE_RULE;
-                Some(Rectangle::new(Point::new(at.x, y), Size::new(total_w, h)))
+                Rectangle::new(Point::new(at.x, y), Size::new(total_w, h))
             }
             TableGrip::Col(c) => {
                 let w = *grid.cols.get(c)?;
                 let x = at.x + grid.cols[..c].iter().sum::<f32>();
-                Some(Rectangle::new(Point::new(x, at.y), Size::new(w, total_h)))
+                Rectangle::new(Point::new(x, at.y), Size::new(w, total_h))
             }
-        }
+        };
+        rect.intersection(&self.table_bounds_rect(i)?)
     }
 
     /// The full cell rectangle holding the caret inside table row `i`,
@@ -790,10 +899,12 @@ impl Inner {
                 })
             })?;
         let (at, grid) = self.table_frame(i)?;
-        let w: f32 = grid.cols.iter().sum();
-        if p.x < at.x - HANDLE_GAP - HANDLE_W - 4.0 || p.x > at.x + w {
+        let frame = self.table_bounds_rect(i)?;
+        if p.x < frame.x - HANDLE_GAP - HANDLE_W - 4.0 || p.x > frame.x + frame.width {
             return None;
         }
+        // Beside a table scrolled sideways: the first column that shows.
+        let px = p.x.max(frame.x);
         let mut y = at.y;
         let mut row = if p.y >= at.y - top_pad && p.y < at.y {
             Some(0)
@@ -814,7 +925,7 @@ impl Inner {
         let mut col = 0;
         for (c, cw) in grid.cols.iter().enumerate() {
             col = c;
-            if p.x < x + cw {
+            if px < x + cw {
                 break;
             }
             x += cw;
@@ -850,7 +961,11 @@ impl Inner {
     /// the column it goes before (`0..=cols`) and the x of the vertical drop
     /// line that shows it, in widget coordinates.
     pub fn table_col_slot(&self, key: RowKey, x: f32) -> Option<(usize, f32)> {
-        let (at, grid) = self.table_frame(self.find(key)?)?;
+        let i = self.find(key)?;
+        let (at, grid) = self.table_frame(i)?;
+        let frame = self.table_bounds_rect(i)?;
+        // The line stays in the part of a wide table that shows.
+        let shown = |x: f32| x.clamp(frame.x, frame.x + frame.width);
         let n = grid.cols.len();
         let mut left = at.x;
         let mut best: Option<(usize, f32, f32)> = None;
@@ -862,9 +977,9 @@ impl Inner {
             left += w;
         }
         if best.is_none_or(|(_, _, bd)| (x - left).abs() < bd) {
-            return Some((n, left));
+            return Some((n, shown(left)));
         }
-        best.map(|(c, x, _)| (c, x))
+        best.map(|(c, x, _)| (c, shown(x)))
     }
 
     /// The table grip under widget-local point `p`.
@@ -1108,9 +1223,17 @@ impl Inner {
             };
             let rx = self.row_x(i);
             let ry = self.rows[i].top - self.scroll;
+            let frame = self.wide_table_rect(i);
             for mut r in super::surface::run_rects(shaped, from, to) {
                 r.x += rx;
                 r.y += ry;
+                // Cells scrolled out of a wide table do not count.
+                if let Some(frame) = frame {
+                    match r.intersection(&frame) {
+                        Some(shown) => r = shown,
+                        None => continue,
+                    }
+                }
                 rect = Some(match rect {
                     Some(prev) => prev.union(&r),
                     None => r,
@@ -1168,6 +1291,10 @@ impl Inner {
             row.shaped = Some(s);
             row.measured = true;
         }
+        // Fewer or narrower columns, or a wider page.
+        if self.rows[i].hscroll > 0.0 {
+            self.set_hscroll(i, self.rows[i].hscroll);
+        }
     }
 
     pub fn view_range(&self) -> Range<f32> {
@@ -1216,6 +1343,7 @@ impl Inner {
             HeldSpot::Byte(byte) => {
                 let byte = self.clamp_byte(i, byte);
                 let c = self.caret_local(fs, Pos { row: i, byte }, ct::Affinity::After);
+                self.reveal_x(i, c.x);
                 (c.y, c.height)
             }
         };
@@ -1631,7 +1759,12 @@ impl Inner {
 
     /// The text position nearest to widget point `p`.
     fn point(&mut self, fs: &mut ct::FontSystem, p: Point) -> Option<(Pos, ct::Affinity)> {
-        let (i, local) = self.locate(p)?;
+        let (i, mut local) = self.locate(p)?;
+        if self.max_hscroll(i) > 0.0 {
+            // Beside a wide table: the nearest cell that shows.
+            let from = self.rows[i].hscroll;
+            local.x = local.x.clamp(from, from + self.row_width(i) - 1.0);
+        }
         if self.is_text(i) {
             let (byte, aff) = self.hit(fs, i, local.x, local.y);
             return Some((Pos { row: i, byte }, aff));
@@ -2028,6 +2161,11 @@ impl Inner {
     /// The link of the glyph under row-local point `local`, if any.
     fn link_at(&self, i: usize, local: Point) -> Option<Arc<str>> {
         let shaped = self.rows[i].shaped.as_ref()?;
+        // Not in a cell scrolled out of a wide table.
+        let shown = local.x - self.rows[i].hscroll;
+        if self.max_hscroll(i) > 0.0 && !(0.0..self.row_width(i)).contains(&shown) {
+            return None;
+        }
         let (shaped, local) = match shaped.cell_under(local) {
             Some(c) => (&c.shaped, local - Vector::new(c.origin.x, c.origin.y)),
             None => (shaped, local),
@@ -2100,7 +2238,10 @@ impl Inner {
     }
 
     fn apply(&mut self, fs: &mut ct::FontSystem, action: Action) -> Option<Request> {
-        if matches!(action, Action::Scroll(_) | Action::ScrollTo(_)) {
+        if matches!(
+            action,
+            Action::Scroll(_) | Action::ScrollTo(_) | Action::ScrollTable { .. }
+        ) {
             self.hold = None;
         }
         self.next_inside = false;
@@ -2111,6 +2252,7 @@ impl Inner {
                 ..
             } | Action::Scroll(_)
                 | Action::ScrollTo(_)
+                | Action::ScrollTable { .. }
                 | Action::HoverLink(_)
         ) {
             self.want_x = None;
@@ -2138,6 +2280,13 @@ impl Inner {
             Action::ScrollTo(y) => {
                 follow = false;
                 self.scroll = y;
+                None
+            }
+            Action::ScrollTable { key, dx } => {
+                follow = false;
+                if let Some(i) = self.find(key) {
+                    self.set_hscroll(i, self.rows[i].hscroll + dx);
+                }
                 None
             }
             Action::Move {
@@ -2431,6 +2580,7 @@ impl Inner {
     fn reveal_caret(&mut self, fs: &mut ct::FontSystem) -> bool {
         let Some(pos) = self.caret else { return false };
         let c = self.caret_local(fs, pos, self.caret_aff);
+        self.reveal_x(pos.row, c.x);
         let top = self.rows[pos.row].top + c.y;
         let before = self.scroll;
         if top < self.scroll + REVEAL_MARGIN {
@@ -2562,8 +2712,13 @@ impl Inner {
                     } else {
                         None
                     };
+                    let hscroll = match stale.as_ref().and_then(|s| s.grid.as_ref()) {
+                        Some(_) => row.hscroll,
+                        None => 0.0,
+                    };
                     *row = Row {
                         height: row.height,
+                        hscroll,
                         stale,
                         ..Self::row(spec)
                     };
@@ -2608,6 +2763,11 @@ impl Inner {
                     // estimate so rows below do not jump before it is
                     // shaped again.
                     height: row.height,
+                    hscroll: if row.spec.table_cols().is_some() && spec.table_cols().is_some() {
+                        row.hscroll
+                    } else {
+                        0.0
+                    },
                     stale: if (row.spec.is_code() && spec.is_code())
                         || (row.spec.table_cols().is_some() && spec.table_cols().is_some())
                     {
@@ -3280,6 +3440,26 @@ impl View {
     pub fn row_table_grip_rect(&self, key: RowKey, grip: TableGrip) -> Option<Rectangle> {
         let inner = self.0.borrow();
         inner.table_grip_rect(inner.find(key)?, grip)
+    }
+
+    /// The tables that scroll sideways: the part of each that shows, in
+    /// widget coordinates, its whole width and its offset.
+    pub fn wide_tables(&self) -> Vec<(Rectangle, f32, f32)> {
+        let inner = self.0.borrow();
+        (0..inner.rows.len())
+            .filter_map(|i| {
+                let shown = inner.wide_table_rect(i)?;
+                let width = shown.width + inner.max_hscroll(i);
+                Some((shown, width, inner.rows[i].hscroll))
+            })
+            .collect()
+    }
+
+    /// How far table `key` scrolls to put its thumb's left edge at `x`.
+    pub fn table_thumb_to(&self, key: RowKey, x: f32) -> Option<f32> {
+        let inner = self.0.borrow();
+        let i = inner.find(key)?;
+        Some(inner.table_thumb_scroll(i, x)? - inner.rows[i].hscroll)
     }
 
     /// See [`Inner::table_row_slot`].
