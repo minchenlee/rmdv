@@ -31,13 +31,17 @@ fn main() -> iced::Result {
             output,
             title,
             theme,
+            pdf,
+            paper,
         }) => {
+            let paper = pdf.then(|| paper.unwrap_or_else(rmdv::print::PaperSize::of_this_system));
             std::process::exit(run_export(
                 &file,
                 output.as_deref(),
                 title,
                 theme.as_deref(),
                 offline,
+                paper,
             ));
         }
         ParsedCli::Empty => {
@@ -260,6 +264,7 @@ fn run_export(
     title: Option<String>,
     theme: Option<&str>,
     offline: bool,
+    pdf: Option<rmdv::print::PaperSize>,
 ) -> i32 {
     use std::io::Write;
     let (style, auto_look) = match rmdv::export_html::style_for_cli(theme) {
@@ -295,29 +300,58 @@ fn run_export(
             }
         }
     };
-    let html = rmdv::export_html::to_html(
-        &src,
-        &rmdv::export_html::ExportOptions {
-            base_dir,
-            title,
-            fallback_title: default_title,
-            offline,
-            style,
-            auto_look,
-        },
-    );
+    let out = match output {
+        Some(o) => o.to_path_buf(),
+        None if pdf.is_some() => file.with_extension("pdf"),
+        None => rmdv::export_html::default_output(file),
+    };
+    // A PDF of the same name is more often somebody's document than a page is.
+    let picked_name = pdf.is_some() && output.is_none() && !to_stdout;
+    if picked_name && out.exists() && !rmdv::print::is_rmdv_pdf(&out) {
+        eprintln!(
+            "rmdv export: {} is there and rmdv did not make it; name the output with -o",
+            out.display()
+        );
+        return 1;
+    }
+    let opts = rmdv::export_html::ExportOptions {
+        base_dir,
+        title,
+        fallback_title: default_title,
+        offline,
+        style,
+        auto_look,
+        paper: None,
+    };
+    let bytes = match pdf {
+        None => rmdv::export_html::to_html(&src, &opts).into_bytes(),
+        Some(size) => {
+            let light = opts.auto_look.light;
+            let current = opts.style.map_or(light, |s| s.palette);
+            let page = rmdv::print::paper_html(
+                &src,
+                rmdv::print::Paper::Pdf(size),
+                rmdv::print::paper_palette(current, light),
+                opts.auto_look.line_spacing,
+                opts,
+            );
+            match rmdv::print::to_pdf(page, offline) {
+                Ok(pdf) => pdf,
+                Err(e) => {
+                    eprintln!("rmdv export: {e}");
+                    return 1;
+                }
+            }
+        }
+    };
     if to_stdout {
         let mut out = std::io::stdout().lock();
-        if let Err(e) = out.write_all(html.as_bytes()).and_then(|_| out.flush()) {
+        if let Err(e) = out.write_all(&bytes).and_then(|_| out.flush()) {
             eprintln!("rmdv export: write stdout: {e}");
             return 1;
         }
         return 0;
     }
-    let out = match output {
-        Some(o) => o.to_path_buf(),
-        None => rmdv::export_html::default_output(file),
-    };
     if same_file(&out, file) {
         eprintln!(
             "rmdv export: refusing to overwrite the input {}",
@@ -325,7 +359,7 @@ fn run_export(
         );
         return 1;
     }
-    if let Err(e) = std::fs::write(&out, html) {
+    if let Err(e) = std::fs::write(&out, bytes) {
         eprintln!("rmdv export: write {}: {e}", out.display());
         return 1;
     }

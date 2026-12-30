@@ -1,15 +1,15 @@
 ---
-title: 匯出 HTML
-description: 把一篇筆記變成一個到哪都能打開的 HTML 檔。
+title: 匯出與列印
+description: 把一篇筆記變成一個 HTML 檔或 PDF，或是印出來。
 ---
 
 rmdv 會把一篇筆記寫成一個 HTML 檔，樣式、你電腦上的圖片，以及畫好的圖表和數學式全部包在裡面。頁面裡沒有腳本，任何瀏覽器都能打開。
 
-## 從 app 匯出
+## 從 app 匯出 HTML
 
 打開筆記，按 <kbd>⌘⇧P</kbd>，執行 **Export as HTML**。檔案會存在筆記旁邊，外觀就是你畫面上的主題。
 
-## 從指令列匯出
+## 從指令列匯出 HTML
 
 ```sh
 rmdv export notes.md
@@ -35,4 +35,23 @@ cat notes.md | rmdv export - > notes.html
 
 ## 做成 PDF
 
-rmdv 不會直接輸出 PDF。先匯出 HTML，用瀏覽器打開，再列印成 PDF。
+按 <kbd>⌘⇧P</kbd>，執行 **Export as PDF**。PDF 會存在筆記旁邊，有頁碼，標題也會變成書籤。從指令列匯出：
+
+```sh
+rmdv export notes.md --pdf
+```
+
+| 選項 | 作用 |
+|---|---|
+| `-o report.pdf` | 寫到指定的檔案 |
+| `--paper letter` | 使用 Letter 紙張，也可以用 `a4`；預設是你所在地區常用的尺寸 |
+
+轉成 PDF 的是你電腦上的瀏覽器：Chrome、Edge、Brave 或 Chromium，有哪個就用哪個，不會跳出視窗。都沒有的話，rmdv 會打開預設瀏覽器的列印視窗，讓你選 **另存為 PDF**；指令列則會停下來顯示錯誤。如果瀏覽器裝在特別的位置，把 `RMDV_BROWSER` 設成它的程式檔。
+
+PDF 一律是白底淺色。如果你用深色主題，會改用你的淺色主題的配色。摺疊的部分會展開印出，連到其他筆記的連結會變成一般文字。
+
+rmdv 不會蓋掉不是它做的 PDF。app 會換一個檔名，例如 `notes (2).pdf`。
+
+## 列印
+
+按 <kbd>⌘⇧P</kbd>，執行 **Print…**。預設瀏覽器會打開筆記和列印視窗，版面和 PDF 一樣。在 Mac 上，File 選單裡也有 **Print…**。

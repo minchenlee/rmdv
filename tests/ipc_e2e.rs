@@ -97,3 +97,51 @@ fn export_refuses_to_overwrite_its_input_through_another_path() {
     assert_eq!(std::fs::read_to_string(&md).unwrap(), "# Keep me\n");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A stand-in for the browser: a "PDF" made of the options it was given.
+#[cfg(unix)]
+#[test]
+fn export_writes_a_pdf_and_leaves_other_pdfs_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("rmdv-export-pdf-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let browser = dir.join("browser.sh");
+    let script = "#!/bin/sh\nfor a; do case $a in --print-to-pdf=*) out=${a#*=};; esac; done\n\
+                  { echo '%PDF-1.4'; echo '/Creator (rmdv/test)'; echo \"$*\"; } > \"$out\"\n";
+    std::fs::write(&browser, script).unwrap();
+    std::fs::set_permissions(&browser, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let md = dir.join("note.md");
+    std::fs::write(&md, "# Note\n").unwrap();
+    let export = |browser: &std::path::Path, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_rmdv"))
+            .env("RMDV_BROWSER", browser)
+            .current_dir(&dir)
+            .args(["--offline", "export", "note.md"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let pdf = dir.join("note.pdf");
+    assert!(export(&browser, &["--pdf"]).status.success());
+    let made = std::fs::read_to_string(&pdf).unwrap();
+    assert!(made.contains("http://127.0.0.1:") && made.contains("--host-resolver-rules"));
+    assert!(
+        export(&browser, &["--pdf"]).status.success(),
+        "its own PDF is replaced"
+    );
+
+    std::fs::write(&pdf, "%PDF-1.4 mine").unwrap();
+    let refused = export(&browser, &["--pdf"]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("-o"));
+    assert_eq!(std::fs::read_to_string(&pdf).unwrap(), "%PDF-1.4 mine");
+
+    assert!(export(&browser, &["-o", "other.pdf"]).status.success());
+    assert!(dir.join("other.pdf").exists());
+    let out = export(&browser, &["--pdf", "-o", "-"]);
+    assert!(out.stdout.starts_with(b"%PDF-"));
+
+    let missing = export(&dir.join("none"), &["-o", "third.pdf"]);
+    assert!(!missing.status.success() && !dir.join("third.pdf").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
