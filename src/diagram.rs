@@ -14,27 +14,45 @@ use crate::theme::Palette;
 
 use iced::widget::image;
 use iced::Color;
+use resvg::usvg::fontdb::{Database, Family, Query, Source};
 use tokio::sync::Semaphore;
 
-/// System font database used by `usvg` when rasterizing diagram SVGs.
+/// Font database used by `usvg` when rasterizing diagram SVGs.
 /// Lazy because `load_system_fonts()` takes ~200-300ms on macOS and we
 /// don't want to pay it until the first diagram renders. Shared via Arc
 /// so each `usvg::Options` clones a cheap handle.
-static USVG_FONTDB: LazyLock<Arc<resvg::usvg::fontdb::Database>> = LazyLock::new(|| {
-    let mut db = resvg::usvg::fontdb::Database::new();
+static USVG_FONTDB: LazyLock<Arc<Database>> = LazyLock::new(|| {
+    let mut db = Database::new();
     db.load_system_fonts();
-    // Text whose fonts the system lacks is dropped from a drawing, so CJK
-    // always has a face to fall back to.
-    for face in crate::fonts::CJK_REGULAR {
-        db.load_font_source(resvg::usvg::fontdb::Source::Binary(Arc::new(face)));
-    }
-    // Sensible defaults so mermaid/dot's generic family names resolve
-    // even on systems where 'system-ui' / 'sans-serif' aren't registered.
-    db.set_sans_serif_family("Helvetica");
-    db.set_serif_family("Times");
-    db.set_monospace_family("Menlo");
-    Arc::new(db)
+    Arc::new(with_bundled_fonts(db))
 });
+
+/// Adds the bundled faces to `db` and points the generic families at faces
+/// it holds. usvg drops text whose families are all missing, and serif is
+/// its last resort for every text, so serif in particular must resolve.
+fn with_bundled_fonts(mut db: Database) -> Database {
+    for face in crate::fonts::DRAWING {
+        db.load_font_source(Source::Binary(Arc::new(face)));
+    }
+    let first_of = |names: &[&'static str], bundled: &'static str| {
+        let held = |name: &&str| {
+            db.query(&Query {
+                families: &[Family::Name(name)],
+                ..Query::default()
+            })
+            .is_some()
+        };
+        names.iter().copied().find(held).unwrap_or(bundled)
+    };
+    // The macOS name first, then the Windows one.
+    let serif = first_of(&["Times", "Times New Roman"], crate::fonts::UI_FAMILY);
+    let sans = first_of(&["Helvetica", "Arial"], crate::fonts::UI_FAMILY);
+    let mono = first_of(&["Menlo"], crate::fonts::MONO_FAMILY);
+    db.set_serif_family(serif);
+    db.set_sans_serif_family(sans);
+    db.set_monospace_family(mono);
+    db
+}
 
 /// Cap on concurrent diagram renders. Each render acquires one permit before
 /// dispatching to `spawn_blocking`. Prevents many simultaneous renders from
@@ -732,19 +750,69 @@ mod tests {
     fn chinese_in_display_math_is_drawn_without_system_fonts() {
         let ink = |tex: &str| {
             let svg = render_math(tex, &Palette::ONE_LIGHT).unwrap();
-            let mut opt = resvg::usvg::Options::default();
-            let mut db = resvg::usvg::fontdb::Database::new();
-            for face in crate::fonts::CJK_REGULAR {
-                db.load_font_source(resvg::usvg::fontdb::Source::Binary(Arc::new(face)));
-            }
-            opt.fontdb = Arc::new(db);
-            let tree = resvg::usvg::Tree::from_data(svg.as_bytes(), &opt).unwrap();
-            let size = tree.size().to_int_size();
-            let mut map = resvg::tiny_skia::Pixmap::new(size.width(), size.height()).unwrap();
-            resvg::render(&tree, Default::default(), &mut map.as_mut());
+            let map = raster_without_system_fonts(&svg);
             map.pixels().iter().filter(|p| p.alpha() > 0).count()
         };
         assert!(ink(r"\text{面積} = x") > ink("= x") * 2);
+    }
+
+    /// `svg` painted when the system has no fonts at all.
+    fn raster_without_system_fonts(svg: &str) -> resvg::tiny_skia::Pixmap {
+        let mut opt = resvg::usvg::Options::default();
+        opt.fontdb = Arc::new(with_bundled_fonts(Database::new()));
+        let tree = resvg::usvg::Tree::from_data(svg.as_bytes(), &opt).unwrap();
+        let size = tree.size().to_int_size();
+        let mut map = resvg::tiny_skia::Pixmap::new(size.width(), size.height()).unwrap();
+        resvg::render(&tree, Default::default(), &mut map.as_mut());
+        map
+    }
+
+    #[test]
+    fn diagram_labels_are_drawn_without_system_fonts() {
+        for (kind, source, family) in [
+            (
+                DiagramKind::Dot,
+                "digraph { A [label=\"First step\"]; A -> B [label=\"then\"] }",
+                "JetBrains Mono",
+            ),
+            (
+                DiagramKind::Mermaid,
+                "flowchart LR\n  A[First step] -->|then| B[Second]",
+                "JetBrains Mono",
+            ),
+            // A family no one has: the last resort is serif.
+            (
+                DiagramKind::Mermaid,
+                "flowchart LR\n  A[First step] -->|then| B[Second]",
+                "No Such Family",
+            ),
+        ] {
+            let svg = render_blocking(kind, source, &Palette::ONE_LIGHT, family).unwrap();
+            // The same drawing with its labels left out.
+            let mut bare = svg.clone();
+            while let Some(start) = bare.find("<text") {
+                let end = start + bare[start..].find("</text>").unwrap() + "</text>".len();
+                bare.replace_range(start..end, "");
+            }
+            assert_ne!(svg, bare, "{family}: the drawing holds labels");
+            assert_ne!(
+                raster_without_system_fonts(&svg),
+                raster_without_system_fonts(&bare),
+                "{family}: labels are painted"
+            );
+        }
+    }
+
+    #[test]
+    fn generic_families_always_name_a_face_that_is_there() {
+        let db = with_bundled_fonts(Database::new());
+        for family in [Family::Serif, Family::SansSerif, Family::Monospace] {
+            let found = db.query(&Query {
+                families: &[family],
+                ..Query::default()
+            });
+            assert!(found.is_some(), "{family:?}");
+        }
     }
 
     #[test]
