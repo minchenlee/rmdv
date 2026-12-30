@@ -139,7 +139,7 @@ Download the latest build from [Releases](https://github.com/minchenlee/rmdv/rel
 - macOS Intel: `rmdv_*_x86_64.dmg`
 - Windows 64-bit: `rmdv_*_x64-setup.exe`, or `rmdv.exe` to run without
   installing. They are not code-signed, so SmartScreen may ask you to confirm;
-  PDFs do not open on Windows
+  only the setup can open PDFs
 - Linux x86-64: `rmdv-*-x86_64.AppImage` (`chmod +x` then run)
 
 After opening the macOS app for the first time, use the CLI installation toast
