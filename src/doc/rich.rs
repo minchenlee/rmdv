@@ -332,7 +332,8 @@ impl Rich {
 
     /// The formula that byte `at` is inside of (not at one of its ends).
     pub fn formula_at(&self, at: usize) -> Option<Range<usize>> {
-        let mut span: Option<(Range<usize>, (&Arc<str>, bool))> = None;
+        type Formula<'a> = (&'a Arc<str>, bool);
+        let mut span: Option<(Range<usize>, Formula<'_>)> = None;
         for (r, m) in self.runs() {
             let Some(math) = &m.math else {
                 continue;

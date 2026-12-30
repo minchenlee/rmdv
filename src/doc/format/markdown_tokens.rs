@@ -499,9 +499,10 @@ pub(super) fn fit_notes(rich: &mut Rich) {
 /// Makes each formula one piece of one style, and what is no longer the
 /// whole of one plain text.
 pub(super) fn fit_formulas(rich: &mut Rich) {
+    type Runs = Vec<(Range<usize>, Marks)>;
     // Each stretch of one formula, with the runs in it. Two of the same
     // side by side (`$x$$x$`) are one stretch.
-    let mut spans: Vec<(Range<usize>, Vec<(Range<usize>, Marks)>)> = Vec::new();
+    let mut spans: Vec<(Range<usize>, Runs)> = Vec::new();
     for (r, m) in rich.runs().filter(|(_, m)| m.math.is_some()) {
         match spans.last_mut() {
             Some((last, runs)) if last.end == r.start && runs[0].1.math == m.math => {
