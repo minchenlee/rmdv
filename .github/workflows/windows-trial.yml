@@ -53,39 +53,3 @@ jobs:
         with:
           name: windows-trial-installer
           path: trial
-
-  # Temporary: the other pull requests for v0.15, each as it is.
-  others:
-    name: PR ${{ matrix.pr }}
-    if: github.event_name == 'pull_request'
-    runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { pr: 166, tries: 'folder' }
-          - { pr: 168, tries: 'export-pdf' }
-          - { pr: 169, tries: 'formats' }
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          path: trial-src
-      - uses: actions/checkout@v4
-        with:
-          ref: refs/pull/${{ matrix.pr }}/head
-          path: pr
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-msvc
-      - name: Build
-        working-directory: pr
-        run: cargo build
-      - name: Try it
-        shell: pwsh
-        run: trial-src/scripts/windows-trial.ps1 -Exe pr/target/debug/rmdv.exe -Out trial -Tries ${{ matrix.tries }}
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: windows-trial-pr-${{ matrix.pr }}
-          path: trial

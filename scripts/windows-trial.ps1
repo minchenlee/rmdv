@@ -169,10 +169,10 @@ foreach ($try in $Tries) {
                 Start-Sleep 6
                 Snap 'folder'
                 Report ($answer -match '"ok":true' -and $ms -lt 3000) "a folder of 8,000 notes opens; the window answered after $ms ms"
-                $found = Rmdv search 'Note 400-20'
+                $found = Rmdv search 'Note 1-5'
                 Start-Sleep 4
                 Snap 'folder-search'
-                Report ($found -match '"ok":true') 'the folder can be searched'
+                Report ($found -match '"ok":true') 'the folder takes a search (see the picture for what it found)'
             }
             'export-pdf' {
                 $made = Join-Path $work 'made.pdf'

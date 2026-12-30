@@ -73,6 +73,8 @@ Everyone else: that repo is private and you don't need it to work here. Skip thi
 - `cargo test --tests`
 - `cargo build --release --bin rmdv`
 - `git diff --check`
+- The `Windows trial` workflow installs rmdv on a Windows desktop and keeps
+  pictures of it (`scripts/windows-trial.ps1`).
 
 ## Longer references
 
