@@ -479,7 +479,18 @@ pub fn resolve_wiki_target(
         let e = e.to_string_lossy().to_ascii_lowercase();
         matches!(
             e.as_str(),
-            "md" | "markdown" | "tex" | "json" | "yaml" | "yml" | "toml" | "csv" | "pdf"
+            "md" | "markdown"
+                | "mdx"
+                | "tex"
+                | "json"
+                | "yaml"
+                | "yml"
+                | "toml"
+                | "csv"
+                | "pdf"
+                | "html"
+                | "htm"
+                | "txt"
         ) || is_image_ext(&e)
     });
     let with_md = if has_ext {
@@ -780,7 +791,11 @@ fn split_spaced_links(text: &str) -> Option<Vec<WikiPiece>> {
         let path = dest.split('#').next().unwrap_or(dest);
         let names_a_file = Path::new(path).extension().is_some_and(|e| {
             let e = e.to_string_lossy();
-            is_image_ext(&e) || matches!(&*e, "md" | "markdown" | "pdf" | "csv")
+            is_image_ext(&e)
+                || matches!(
+                    &*e,
+                    "md" | "markdown" | "mdx" | "pdf" | "csv" | "html" | "txt"
+                )
         });
         if !dest.contains(' ') || dest.contains('\n') || !names_a_file {
             continue;
@@ -1429,6 +1444,16 @@ fn is_inline_tag(name: &str) -> bool {
     )
 }
 
+/// `text` with `\n` for every `\r\n`. Code is drawn as it stands, and a `\r`
+/// left on a line with Chinese in it draws an empty line below.
+pub fn unix_lines(text: String) -> String {
+    if text.contains("\r\n") {
+        text.replace("\r\n", "\n")
+    } else {
+        text
+    }
+}
+
 /// The lowercase name of the tag whose inside is `tag` (`/td`, `img src=…`).
 pub fn tag_name(tag: &str) -> String {
     tag.trim_start_matches('/')
@@ -1459,6 +1484,8 @@ fn until_close<'a>(html: &'a str, name: &str) -> (&'a str, &'a str) {
     let close = html.match_indices("</").find(|(at, _)| {
         html.get(at + 2..at + 2 + name.len())
             .is_some_and(|n| n.eq_ignore_ascii_case(name))
+            // `</header>` does not end a `<head>`.
+            && !html[at + 2 + name.len()..].starts_with(|c: char| c.is_ascii_alphanumeric())
     });
     match close {
         Some((at, _)) => {
@@ -1473,18 +1500,53 @@ fn until_close<'a>(html: &'a str, name: &str) -> (&'a str, &'a str) {
 /// tag is dropped and its text kept; comments, scripts and styles are
 /// dropped whole.
 pub fn html_pieces(html: &str) -> Vec<HtmlPiece> {
+    let pieces = located_pieces(html, false);
+    pieces.into_iter().map(|(_, piece)| piece).collect()
+}
+
+/// [`html_pieces`] of a whole web page, each with the byte it starts at.
+/// Here every tag that is not inline breaks the text, and drawings and form
+/// fields show nothing.
+pub fn page_pieces(html: &str) -> Vec<(usize, HtmlPiece)> {
+    located_pieces(html, true)
+}
+
+/// Elements of a web page whose content rmdv does not show. The reader, the
+/// folder search, the word count and the anchors must agree on them.
+fn hides_content(name: &str) -> bool {
+    matches!(
+        name,
+        "script"
+            | "style"
+            | "template"
+            | "noscript"
+            | "title"
+            | "svg"
+            | "canvas"
+            | "select"
+            | "textarea"
+    )
+}
+
+fn located_pieces(html: &str, page: bool) -> Vec<(usize, HtmlPiece)> {
     let mut out = Vec::new();
     let mut text = String::new();
+    // Where the first letter of `text` stands.
+    let mut text_at = None;
     let mut rest = html;
-    let flush = |text: &mut String, out: &mut Vec<HtmlPiece>| {
-        if !text.trim().is_empty() {
-            out.push(HtmlPiece::Text(std::mem::take(text)));
+    let flush = |text: &mut String, at: &mut Option<usize>, out: &mut Vec<_>| {
+        if let Some(at) = at.take() {
+            out.push((at, HtmlPiece::Text(std::mem::take(text))));
         } else {
             text.clear();
         }
     };
+    let first_letter = |s: &str| Some(s.len() - s.trim_start().len()).filter(|n| *n < s.len());
     while let Some(lt) = rest.find('<') {
+        let here = html.len() - rest.len();
         text.push_str(&rest[..lt]);
+        text_at = text_at.or_else(|| Some(here + first_letter(&rest[..lt])?));
+        let here = here + lt;
         let tail = &rest[lt..];
         if let Some(body) = tail.strip_prefix("<!--") {
             rest = match body.find("-->") {
@@ -1499,9 +1561,15 @@ pub fn html_pieces(html: &str) -> Vec<HtmlPiece> {
         };
         let tag = &tail[1..gt];
         let name = tag_name(tag);
+        if page && tag.starts_with(['!', '?']) {
+            // `<!DOCTYPE html>`, `<?xml …?>`.
+            rest = &tail[gt + 1..];
+            continue;
+        }
         if name.is_empty() {
             // `a < b>` and the like: not a tag.
             text.push('<');
+            text_at = text_at.or(Some(here));
             rest = &tail[1..];
             continue;
         }
@@ -1510,51 +1578,61 @@ pub fn html_pieces(html: &str) -> Vec<HtmlPiece> {
             // A tag written over several lines must not look like
             // Markdown lines of its own.
             text.push_str(&tail[..gt + 1].replace('\n', " "));
+            text_at = text_at.or(Some(here));
             continue;
         }
         let closing = tag.starts_with('/');
         if let Some(block) = BlockTag::from_name(&name) {
-            flush(&mut text, &mut out);
-            out.push(if closing {
+            flush(&mut text, &mut text_at, &mut out);
+            let piece = if closing {
                 HtmlPiece::Close(block)
             } else {
                 HtmlPiece::Open(block, attrs(tag))
-            });
+            };
+            out.push((here, piece));
             continue;
         }
         match (name.as_str(), closing) {
             ("summary", false) => {
-                flush(&mut text, &mut out);
+                flush(&mut text, &mut text_at, &mut out);
                 let (inner, after) = until_close(rest, "summary");
-                out.push(HtmlPiece::Summary(inner.trim().to_string()));
+                out.push((here, HtmlPiece::Summary(inner.trim().to_string())));
                 rest = after;
             }
             ("pre", false) => {
-                flush(&mut text, &mut out);
+                flush(&mut text, &mut text_at, &mut out);
                 let (inner, after) = until_close(rest, "pre");
                 let lang = language(tag).or_else(|| {
                     let code = inner.trim_start().strip_prefix("<code")?;
                     language(&code[..code.find('>')?])
                 });
-                let code = decode_entities(&strip_tags(inner));
+                let code = unix_lines(decode_entities(&strip_tags(inner)));
                 let code = code.strip_prefix('\n').unwrap_or(&code);
-                out.push(HtmlPiece::Pre {
-                    lang,
-                    code: format!("{}\n", code.trim_end_matches('\n')),
-                });
+                let code = format!("{}\n", code.trim_end_matches('\n'));
+                out.push((here, HtmlPiece::Pre { lang, code }));
                 rest = after;
+            }
+            // `</head>` may be left out: then the page starts at once.
+            ("head", false) if page => {
+                let (inner, after) = until_close(rest, "head");
+                if inner.len() < rest.len() {
+                    rest = after;
+                }
+            }
+            (name, false) if page && hides_content(name) => {
+                rest = until_close(rest, name).1;
             }
             ("script" | "style" | "template" | "head" | "noscript", false) => {
                 rest = until_close(rest, &name).1;
             }
             ("hr", _) => {
-                flush(&mut text, &mut out);
-                out.push(HtmlPiece::Rule);
+                flush(&mut text, &mut text_at, &mut out);
+                out.push((here, HtmlPiece::Rule));
             }
             ("iframe" | "video" | "audio" | "embed", false) => {
-                flush(&mut text, &mut out);
+                flush(&mut text, &mut text_at, &mut out);
                 if let Some(src) = attr(tag, "src") {
-                    out.push(HtmlPiece::Media(src));
+                    out.push((here, HtmlPiece::Media(src)));
                 }
             }
             (
@@ -1563,15 +1641,208 @@ pub fn html_pieces(html: &str) -> Vec<HtmlPiece> {
                 | "columns" | "column" | "form" | "fieldset",
                 _,
             ) => {
-                flush(&mut text, &mut out);
-                out.push(HtmlPiece::Break);
+                flush(&mut text, &mut text_at, &mut out);
+                out.push((here, HtmlPiece::Break));
+            }
+            _ if page => {
+                flush(&mut text, &mut text_at, &mut out);
+                out.push((here, HtmlPiece::Break));
             }
             _ => {}
         }
     }
+    let here = html.len() - rest.len();
     text.push_str(rest);
-    flush(&mut text, &mut out);
+    text_at = text_at.or_else(|| Some(here + first_letter(rest)?));
+    flush(&mut text, &mut text_at, &mut out);
     out
+}
+
+/// A web page with every block of a very long line on a line of its own.
+/// Jumps, search hits and kept places go by lines, and a minified page has
+/// only one. Other lines stay as they are.
+pub fn page_lines(html: String) -> String {
+    const LONG: usize = 2_000;
+    if html.lines().all(|line| line.len() <= LONG) {
+        return html;
+    }
+    let mut out = String::with_capacity(html.len() + html.len() / 16);
+    for line in html.split_inclusive('\n') {
+        if line.len() <= LONG {
+            out.push_str(line);
+            continue;
+        }
+        let mut from = 0;
+        for (at, _) in line.match_indices('<') {
+            let tag = &line[at + 1..];
+            let end = tag.find(|c: char| !c.is_ascii_alphanumeric());
+            let name = tag[..end.unwrap_or(tag.len())].to_ascii_lowercase();
+            let starts_block = matches!(name.as_str(), "p" | "div" | "section" | "pre" | "hr")
+                || BlockTag::from_name(&name).is_some();
+            if starts_block && at > from {
+                out.push_str(&line[from..at]);
+                out.push('\n');
+                from = at;
+            }
+        }
+        out.push_str(&line[from..]);
+    }
+    out
+}
+
+/// The text of a web page on the lines it has in the file, for searching and
+/// counting: tags, scripts, styles and comments are blank.
+pub fn page_text(html: &str) -> String {
+    let mut out = String::with_capacity(html.len() / 2);
+    let mut rest = html;
+    let blank = |out: &mut String, s: &str| {
+        out.extend(s.bytes().filter(|b| *b == b'\n').map(char::from));
+    };
+    while let Some(lt) = rest.find('<') {
+        out.push_str(&decode_entities(&rest[..lt]));
+        let tail = &rest[lt..];
+        if let Some(body) = tail.strip_prefix("<!--") {
+            let end = body.find("-->").map_or(tail.len(), |e| e + 7);
+            blank(&mut out, &tail[..end]);
+            rest = &tail[end..];
+            continue;
+        }
+        let name = tag_name(&tail[1..]);
+        let end = tag_end(tail).filter(|_| tail[1..].starts_with(['/', '!']) || !name.is_empty());
+        let Some(end) = end else {
+            out.push('<');
+            rest = &tail[1..];
+            continue;
+        };
+        blank(&mut out, &tail[..end + 1]);
+        rest = &tail[end + 1..];
+        if !tail.starts_with("</") && hides_content(&name) {
+            let after = until_close(rest, &name).1;
+            blank(&mut out, &rest[..rest.len() - after.len()]);
+            rest = after;
+        } else if !is_inline_tag(&name) {
+            out.push(' ');
+        }
+    }
+    out.push_str(&decode_entities(rest));
+    out
+}
+
+/// Text of a web page as Markdown that reads as the same text: white space is
+/// one space, and what Markdown or a note app would take for markup is
+/// written as an entity. Inline tags stay.
+pub fn literal_markdown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 8);
+    // Nothing at the start of a line opens a list, a heading or a tag.
+    out.push(FILLER);
+    let mut rest = text;
+    let mut before = ' ';
+    while let Some(c) = rest.chars().next() {
+        if c == '<' {
+            let name = tag_name(&rest[1..]);
+            if let Some(end) = tag_end(rest).filter(|_| !name.is_empty()) {
+                out.push_str(&rest[..end + 1]);
+                rest = &rest[end + 1..];
+                if name == "br" {
+                    before = ' ';
+                }
+                continue;
+            }
+        }
+        rest = &rest[c.len_utf8()..];
+        let next = rest.chars().next();
+        if c.is_ascii_whitespace() {
+            if before != ' ' {
+                out.push(' ');
+            }
+            before = ' ';
+            continue;
+        }
+        let markup = match c {
+            '*' | '[' | ']' | '`' | '\\' | '$' | '~' | '{' | '}' | '^' | '<' => true,
+            // Inside a word (`snake_case`, an address) it means nothing.
+            '_' => !before.is_alphanumeric() || !next.is_some_and(char::is_alphanumeric),
+            '=' | '%' | '-' | ':' => before == c || next == Some(c),
+            _ => false,
+        };
+        if markup {
+            out.push_str(&format!("&#{};", c as u32));
+        } else {
+            out.push(c);
+        }
+        before = c;
+    }
+    out
+}
+
+/// The places on a web page that a `#fragment` can name: the value of every
+/// `id` and `name` attribute, with where its tag starts. Scripts, comments
+/// and plain text that look like one do not count.
+pub fn page_anchors(html: &str) -> Vec<(usize, &str)> {
+    let mut out = Vec::new();
+    let mut rest = html;
+    while let Some(lt) = rest.find('<') {
+        let at = html.len() - rest.len() + lt;
+        let tail = &rest[lt..];
+        if let Some(body) = tail.strip_prefix("<!--") {
+            rest = body.find("-->").map_or("", |e| &body[e + 3..]);
+            continue;
+        }
+        let name = tag_name(&tail[1..]);
+        let markup = !name.is_empty() || tail[1..].starts_with(['/', '!', '?']);
+        let Some(end) = tag_end(tail).filter(|_| markup) else {
+            rest = &tail[1..];
+            continue;
+        };
+        rest = &tail[end + 1..];
+        if name.is_empty() || tail[1..].starts_with('/') {
+            continue;
+        }
+        out.extend(
+            attributes(&tail[1 + name.len()..end])
+                .filter(|(attr, value)| {
+                    !value.is_empty()
+                        && (attr.eq_ignore_ascii_case("id") || attr.eq_ignore_ascii_case("name"))
+                })
+                .map(|(_, value)| (at, value)),
+        );
+        if hides_content(&name) {
+            rest = until_close(rest, &name).1;
+        }
+    }
+    out
+}
+
+/// The attributes written in `rest`, a tag without its name. One without a
+/// value has an empty one.
+fn attributes(mut rest: &str) -> impl Iterator<Item = (&str, &str)> {
+    std::iter::from_fn(move || {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '/' | '='));
+        if rest.is_empty() {
+            return None;
+        }
+        let end = rest.find(|c: char| c.is_whitespace() || matches!(c, '/' | '='));
+        let (name, after) = rest.split_at(end.unwrap_or(rest.len()));
+        rest = after;
+        let Some(value) = after.trim_start().strip_prefix('=') else {
+            return Some((name, ""));
+        };
+        let value = value.trim_start();
+        let (value, after) = match value.chars().next() {
+            Some(quote @ ('"' | '\'')) => value[1..].split_once(quote).unwrap_or((&value[1..], "")),
+            _ => value.split_at(value.find(char::is_whitespace).unwrap_or(value.len())),
+        };
+        rest = after;
+        Some((name, value))
+    })
+}
+
+/// The line, from 1, of the element that `#name` leads to on a web page.
+pub fn anchor_line(html: &str, name: &str) -> Option<u32> {
+    let (at, _) = page_anchors(html)
+        .into_iter()
+        .find(|(_, anchor)| *anchor == name)?;
+    Some(html[..at].matches('\n').count() as u32 + 1)
 }
 
 fn attrs(tag: &str) -> Attrs {
@@ -2037,6 +2308,58 @@ mod tests {
             panic!("details");
         };
         assert!(a.open);
+    }
+
+    #[test]
+    fn page_text_leaves_out_what_the_reader_does_not_show() {
+        let html = "<p>Shown</p><textarea>draft</textarea><canvas>old</canvas>\
+                    <select><option>one</option></select><p>End</p>";
+        let text = page_text(html);
+        assert_eq!(
+            text.split_whitespace().collect::<Vec<_>>(),
+            ["Shown", "End"]
+        );
+    }
+
+    #[test]
+    fn page_anchors_are_attributes_of_tags_only() {
+        let html = "<script>const id=\"t\";</script><!-- <b id=\"t\"> -->\n\
+                    <p title='id=\"t\"'>id=\"t\" a < b</p>\n\
+                    <h2 class=x id = 't'>T</h2><a name=u></a><input disabled id=v/>";
+        assert_eq!(anchor_line(html, "t"), Some(3));
+        let names: Vec<_> = page_anchors(html).into_iter().map(|(_, n)| n).collect();
+        assert_eq!(names[..2], ["t", "u"]);
+        assert_eq!(names.len(), 3);
+    }
+
+    #[test]
+    fn the_text_of_a_page_stays_on_its_lines() {
+        let html = "<head>\n<title>T</title>\n<style>\np{}\n</style></head>\n\
+                    <p>a &amp; b<br\n>c</p><!--\n-->\nx < y\n";
+        let text = page_text(html);
+        assert_eq!(text.lines().count(), html.lines().count());
+        assert_eq!(text.lines().nth(5).map(str::trim), Some("a & b"));
+        assert_eq!(text.lines().nth(8), Some("x < y"));
+        assert!(!text.contains("p{}") && !text.contains('T'));
+    }
+
+    #[test]
+    fn a_minified_page_gets_lines_and_reads_the_same() {
+        let html = "<h2 id=a>One</h2><p>two <b>x</b></p><ul><li>three</ul>".repeat(60);
+        let lined = page_lines(format!("short<p>line\n{html}"));
+        assert!(lined.starts_with("short<p>line\n<h2"));
+        assert_eq!(lined.lines().count(), 1 + 60 * 4);
+        let blocks = |s: &str| format!("{:?}", crate::parser::parse_html(s).0);
+        assert_eq!(blocks(&lined), blocks(&format!("short<p>line\n{html}")));
+    }
+
+    #[test]
+    fn anchors_are_found_by_id_or_name() {
+        let html = "<p>x id=top\n<a name='x'></a>\n<h2 class=a id=\"x2\">";
+        assert_eq!(anchor_line(html, "x"), Some(2));
+        assert_eq!(anchor_line(html, "x2"), Some(3));
+        assert_eq!(anchor_line(html, "a"), None);
+        assert_eq!(anchor_line(html, ""), None);
     }
 
     #[test]

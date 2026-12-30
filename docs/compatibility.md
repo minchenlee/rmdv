@@ -59,6 +59,20 @@ for byte. The others are in the list `PAGE_GAPS` in `tests/compat.rs`.
 
 HTML export keeps the same things.
 
+## Web pages and MDX
+
+- An `.html` file opens as a view-only document: headings, lists, tables,
+  quotes, `<pre>`, links, images and toggles. Unlike HTML inside Markdown, its
+  text is never read as Markdown. Styles, scripts, `<svg>`, `<canvas>` and
+  form fields show nothing, so a page drawn by scripts says that it has no
+  text and points to *Open in Default App*. The folder search looks in the
+  text a page shows, not in its tags. A page that rmdv exported stays in the
+  sidebar, but is never marked as new or changed and is not searched: it
+  repeats its note.
+- An `.mdx` file opens as Markdown and is edited like it. `import` and
+  `export` lines and `{expressions}` show as typed; the tags of components are
+  not run.
+
 ## Known gaps
 
 - In the page you edit, bare addresses are plain text, and these show as typed:

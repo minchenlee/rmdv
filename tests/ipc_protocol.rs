@@ -579,6 +579,7 @@ fn cli_export_is_stateless_with_output_and_title() {
             output,
             title,
             theme,
+            ..
         }) => {
             assert_eq!(theme, None);
             assert_eq!(file, std::path::PathBuf::from("a.md"));

@@ -64,6 +64,12 @@ machine-readable IPC control interface.
   crash or a power cut
 - Files rmdv cannot write back as they are (PDFs, CSV tables, text whose
   encoding cannot be kept) open read-only
+- Reads what lies beside your notes: web pages (`.html`, as text with headings,
+  tables and images, without styles or scripts), plain text (`.txt`, `.log`,
+  exactly as written), code, and images. Pages, code and
+  images are view-only; *Open in Default App* is a right-click away. `.mdx`
+  opens as Markdown. The sidebar lists pages, `.txt` and `.mdx` with your
+  notes; code, logs and images open from a link, `⌘O`, a drop, or the CLI
 - 41 built-in themes: One Light/Dark, macOS Light/Dark, GitHub Light/Dark,
   Solarized Light/Dark, Gruvbox, Nord, Dracula, Tokyo Night, and 29 more such as
   Catppuccin, Rosé Pine and Everforest; `rmdv theme import` adds VS Code and
@@ -128,7 +134,7 @@ This installs `rmdv.app` and the `rmdv` command.
     cargo install rmdv --locked
 
 A Cargo build reads Markdown but not PDFs (PDF support needs the PDFium
-library that the app bundles ship). On crates.io from v0.14.1 on.
+library that the app bundles ship).
 
 ### By hand
 
@@ -182,6 +188,7 @@ rmdv list-sections path/to/foo.md     # JSON array of headings
 rmdv --pretty list-sections foo.md
 rmdv export notes.md                  # writes notes.html beside it
 rmdv export notes.md -o - > out.html  # or to stdout
+rmdv export notes.md --pdf            # writes notes.pdf beside it
 cat notes.md | rmdv --offline export - > notes.html
 ```
 
@@ -194,6 +201,12 @@ dark theme you chose in Settings. With `--offline`, remote images become links
 and the page makes no network request.
 In the app, **Export as HTML** in the command palette does the same for the
 open document, in the theme on screen, and writes it beside the file.
+
+`rmdv export --pdf` and **Export as PDF** make a PDF with bookmarks and page
+numbers, in a light theme on white. A Chrome, Edge, Brave or Chromium that is
+already installed does the work without showing a window (`RMDV_BROWSER` names
+another one). Without one, the app opens the print dialog of your default
+browser instead, as **Print…** always does.
 
 `--offline` (or `RMDV_OFFLINE=1`) also applies to a running instance: it is
 switched offline before the document is handed over. The CLI only turns
@@ -271,7 +284,7 @@ The [`demo/`](demo) folder is a sample vault exercising every feature: Mermaid, 
 - [x] Code signing (mac notarization)
 - [x] Auto-update
 - [x] Export to HTML
-- [ ] Export to PDF
+- [x] Export to PDF and print
 - [ ] More tree-sitter grammars
 
 ## How this was built

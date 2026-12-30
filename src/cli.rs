@@ -87,7 +87,7 @@ pub enum Command {
     /// running rmdv instance.
     ListSections { file: PathBuf },
     /// Export a Markdown file (or `-` for stdin) as one self-contained HTML
-    /// file. Stateless — does not require a running rmdv instance.
+    /// file, or as a PDF. Stateless — does not require a running rmdv instance.
     Export(ExportArgs),
     /// Theme subcommand (existing).
     Theme {
@@ -113,8 +113,9 @@ pub struct OpenArgs {
 pub struct ExportArgs {
     /// Markdown file to export, or `-` to read stdin.
     pub file: PathBuf,
-    /// Output path. Defaults to the input with an `.html` extension, or to
-    /// stdout when reading stdin. `-` writes to stdout.
+    /// Output path. Defaults to the input with an `.html` extension (`.pdf`
+    /// with --pdf), or to stdout when reading stdin. `-` writes to stdout. A
+    /// name that ends in `.pdf` writes a PDF.
     #[arg(short, long)]
     pub output: Option<PathBuf>,
     /// Page title. Defaults to the first heading, then the file name.
@@ -122,8 +123,28 @@ pub struct ExportArgs {
     pub title: Option<String>,
     /// Theme to copy (a `rmdv theme list` slug), or `auto` to follow the
     /// reader's light/dark setting. Defaults to the theme rmdv uses.
+    /// A PDF always has a light theme on white.
     #[arg(long)]
     pub theme: Option<String>,
+    /// Write a PDF. Needs Chrome, Edge, Brave or Chromium; `RMDV_BROWSER`
+    /// names another place for it.
+    #[arg(long)]
+    pub pdf: bool,
+    /// Paper size of a PDF. Defaults to the one your region uses.
+    #[arg(long, value_enum)]
+    pub paper: Option<crate::print::PaperSize>,
+}
+
+impl ExportArgs {
+    /// Whether to write a PDF: asked for, or named so.
+    fn wants_pdf(&self) -> bool {
+        self.pdf
+            || self
+                .output
+                .as_deref()
+                .and_then(std::path::Path::extension)
+                .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+    }
 }
 
 #[derive(Debug, Args)]
@@ -180,6 +201,9 @@ pub enum Stateless {
         output: Option<PathBuf>,
         title: Option<String>,
         theme: Option<String>,
+        /// Write a PDF, on this paper or on the region's.
+        pdf: bool,
+        paper: Option<crate::print::PaperSize>,
     },
 }
 
@@ -262,6 +286,8 @@ fn to_parsed(cli: Cli) -> ParsedCli {
                 pretty: cli.pretty,
             }),
             Command::Export(e) => ParsedCli::Stateless(Stateless::Export {
+                pdf: e.wants_pdf(),
+                paper: e.paper,
                 file: e.file,
                 output: e.output,
                 title: e.title,
@@ -341,5 +367,21 @@ mod tests {
         let absolute = cmd.clone();
         make_paths_absolute(&mut cmd);
         assert_eq!(cmd, absolute, "an absolute path stays");
+    }
+
+    #[test]
+    fn a_pdf_is_asked_for_by_flag_or_by_name() {
+        let pdf = |args: &[&str]| {
+            let argv = ["rmdv", "export", "n.md"].iter().chain(args);
+            match parse_from(argv.copied()).unwrap() {
+                ParsedCli::Stateless(Stateless::Export { pdf, paper, .. }) => (pdf, paper),
+                other => panic!("{other:?}"),
+            }
+        };
+        let letter = Some(crate::print::PaperSize::Letter);
+        assert_eq!(pdf(&[]), (false, None));
+        assert_eq!(pdf(&["-o", "x.html"]), (false, None));
+        assert_eq!(pdf(&["--pdf", "--paper", "letter"]), (true, letter));
+        assert_eq!(pdf(&["-o", "x.PDF"]), (true, None));
     }
 }

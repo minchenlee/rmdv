@@ -1,6 +1,6 @@
 [package]
 name = "rmdv"
-version = "0.14.1"
+version = "0.15.0"
 edition = "2021"
 rust-version = "1.95"
 description = "Lightweight beautiful markdown viewer"
@@ -167,7 +167,7 @@ homepage = "https://github.com/minchenlee/rmdv"
 # nothing is added.
 resources = ["target/packager/pdfium.dll"]
 file-associations = [
-    { extensions = ["md", "markdown", "mdown", "mkdn", "mkd"], name = "Markdown document", role = "editor" },
+    { extensions = ["md", "markdown", "mdown", "mkdn", "mkd", "mdx"], name = "Markdown document", role = "editor" },
     { extensions = ["txt", "text"], name = "Plain text document", role = "editor" },
     { extensions = ["json", "yaml", "yml", "toml"], name = "Structured text document", role = "editor" },
     { extensions = ["tex"], name = "LaTeX document", role = "editor" },

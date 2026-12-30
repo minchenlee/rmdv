@@ -1,15 +1,21 @@
 ---
 title: Supported files
-description: Markdown from other apps, diagrams, math, data files, PDF and older text encodings.
+description: Markdown from other apps, diagrams, math, data files, PDF, web pages, code, images and older text encodings.
 ---
 
 | File | How it opens |
 |---|---|
-| `.md`, `.markdown` | As a document you can edit |
+| `.md`, `.markdown`, `.mdx` | As a document you can edit |
 | `.json`, `.yaml`, `.yml`, `.toml` | As code, or as a [map](mindmap.md#json-yaml-and-toml); edit in the source view |
 | `.tex` | As a document; edit in the source view |
 | `.csv` | As a table, read-only |
 | `.pdf` | As text, read-only |
+| `.html`, `.htm`, `.xhtml` | As a document, read-only |
+| `.txt`, `.log` | As it is written; edit in the source view |
+| Code, such as `.py`, `.rs`, `.ts` or `Makefile` | As colored code, read-only |
+| `.png`, `.jpg`, `.gif`, `.webp`, `.svg` | As a picture; click it to zoom |
+
+The file list, <kbd>⌘P</kbd> and the folder search leave out code, `.log`, `.xhtml` and images, so that they do not bury your notes. Open them from a link, with <kbd>⌘O</kbd>, or from the [command line](cli.md).
 
 ## Diagrams
 
@@ -66,6 +72,10 @@ Bare web addresses, `^block-ids`, extra task states such as `[/]`, and Logseq pr
 ## PDF
 
 rmdv takes the text out of a PDF on your computer and shows it like any other document. Pictures are left out. A scanned PDF has no text in it. rmdv then says so and offers to open it in your default app.
+
+## Web pages
+
+rmdv shows the text of an HTML page with its headings, lists, tables, code, links and images. It leaves out styles, scripts and drawings inside the page. To see the page as it was made, right-click it and choose **Open in Default App**.
 
 ## Older text encodings
 

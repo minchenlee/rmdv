@@ -298,6 +298,28 @@ pub fn data_colors(code: &str, pal: &Palette) -> DataColors {
     colorize_data(detect_data_lang(code), code, pal).into()
 }
 
+/// [`data_colors`] of code whose colors are known already.
+pub fn code_colors(code: &str, spans: &[crate::ast::HlSpan], pal: &Palette) -> DataColors {
+    let mut out = Vec::with_capacity(spans.len() * 2 + 1);
+    let mut at = 0;
+    for s in spans {
+        let (start, end) = (s.range.start, s.range.end);
+        // A name inside a longer match keeps the longer one's color.
+        if start < at || end > code.len() || start == end {
+            continue;
+        }
+        if start > at {
+            out.push((at..start, pal.fg));
+        }
+        out.push((start..end, style_color(s.style, pal)));
+        at = end;
+    }
+    if at < code.len() {
+        out.push((at..code.len(), pal.fg));
+    }
+    out.into()
+}
+
 /// [`data_view`] of an open data file, whose colors are worked out once. A
 /// long file lays out only the lines near the viewport. `blocks` is the
 /// document: one code block that holds `code`.

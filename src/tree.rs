@@ -848,7 +848,7 @@ mod tests {
         std::fs::write(root.join("b.md"), "# B\n").unwrap();
         std::fs::write(root.join("a.md"), "# A\n").unwrap();
         std::fs::write(root.join(".secret.md"), "# Secret\n").unwrap();
-        std::fs::write(root.join("ignored.txt"), "nope\n").unwrap();
+        std::fs::write(root.join("ignored.bin"), "nope\n").unwrap();
         std::fs::write(root.join("nested/deep.md"), "# Deep\n").unwrap();
 
         let visible = load_expanded_folder_with_limits(&root, false, 12, 8, 10, 10).unwrap();

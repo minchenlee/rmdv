@@ -73,7 +73,7 @@
 <li><a href="/zh-tw/docs/mindmap/">心智圖</a></li></ul>
 <p>檔案與自動化</p>
 <ul><li><a href="/zh-tw/docs/formats/">支援的檔案</a></li>
-<li><a href="/zh-tw/docs/export/">匯出 HTML</a></li>
+<li><a href="/zh-tw/docs/export/">匯出與列印</a></li>
 <li><a href="/zh-tw/docs/cli/" aria-current="page">指令列與 AI agent</a></li></ul>
 <p>參考</p>
 <ul><li><a href="/zh-tw/docs/shortcuts/">快捷鍵</a></li>
@@ -92,7 +92,7 @@
 <li><a href="/zh-tw/docs/mindmap/">心智圖</a></li></ul>
 <p>檔案與自動化</p>
 <ul><li><a href="/zh-tw/docs/formats/">支援的檔案</a></li>
-<li><a href="/zh-tw/docs/export/">匯出 HTML</a></li>
+<li><a href="/zh-tw/docs/export/">匯出與列印</a></li>
 <li><a href="/zh-tw/docs/cli/" aria-current="page">指令列與 AI agent</a></li></ul>
 <p>參考</p>
 <ul><li><a href="/zh-tw/docs/shortcuts/">快捷鍵</a></li>
@@ -132,7 +132,7 @@ rmdv ~/notes</code></pre><button class="copy" type="button" data-done="已複製
 {&quot;id&quot;:1,&quot;ok&quot;:false,&quot;error&quot;:&quot;section \&quot;Setup\&quot; not found&quot;}</code></pre></div>
 <p>結束代碼 0 表示成功，1 表示 rmdv 拒絕了，2 表示連不上 rmdv 或指令寫錯。</p>
 <h2 id="commands-that-need-no-window">不需要視窗的指令</h2>
-<p><code>rmdv export</code> 把筆記寫成 <a href="/zh-tw/docs/export/">HTML</a>。<code>rmdv list-sections</code> 列出檔案裡的標題，以及可以給 <code>--section</code> 用的路徑：</p>
+<p><code>rmdv export</code> 把筆記寫成 <a href="/zh-tw/docs/export/">HTML 或 PDF</a>。<code>rmdv list-sections</code> 列出檔案裡的標題，以及可以給 <code>--section</code> 用的路徑：</p>
 <div class="doc-code"><pre class="code" data-lang="sh" tabindex="0"><code>rmdv list-sections notes.md | jq -r '.[].path'</code></pre><button class="copy" type="button" data-done="已複製">複製</button></div>
 <p>在指令前加上 <code>--pretty</code>，JSON 會排得比較好讀。</p>
 <h2 id="tell-your-agent-about-it">讓你的 agent 知道</h2>
@@ -146,7 +146,7 @@ Run `rmdv list-sections &lt;file&gt;` to get the section paths.</code></pre><but
 <div class="doc-code"><pre class="code" data-lang="sh" tabindex="0"><code>rmdv --offline untrusted.md</code></pre><button class="copy" type="button" data-done="已複製">複製</button></div>
 <p>想每次都這樣啟動，就設定 <code>RMDV_OFFLINE=1</code>。如果 rmdv 已經開著，它會先離線，再打開檔案。也可以從指令面板用 <strong>Turn Offline Mode On</strong> 和 <strong>Turn Offline Mode Off</strong> 手動切換。</p>
 </article>
-<nav class="docs-steps" aria-label="上一頁 / 下一頁"><a class="prev" href="/zh-tw/docs/export/"><span>上一頁</span>匯出 HTML</a><a class="next" href="/zh-tw/docs/shortcuts/"><span>下一頁</span>快捷鍵</a></nav>
+<nav class="docs-steps" aria-label="上一頁 / 下一頁"><a class="prev" href="/zh-tw/docs/export/"><span>上一頁</span>匯出與列印</a><a class="next" href="/zh-tw/docs/shortcuts/"><span>下一頁</span>快捷鍵</a></nav>
 <p class="fine"><a href="https://github.com/minchenlee/rmdv/edit/main/docs/user/zh-tw/cli.md">在 GitHub 上修改這一頁</a></p>
 </main>
 <nav class="docs-toc" aria-label="這一頁的內容">

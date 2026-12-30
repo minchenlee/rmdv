@@ -24,8 +24,17 @@ pub enum Message {
     ExportHtml,
     /// The export worker finished: the written file, or why it failed.
     ExportHtmlDone(Result<PathBuf, String>),
+    /// Save the open document as a PDF beside it, or show the print dialog
+    /// where no installed browser can make one.
+    ExportPdf,
+    /// Open the print dialog for the open document, in the browser.
+    PrintDocument,
+    /// The PDF or print worker finished.
+    PrintDone(Result<Printed, String>),
     /// Open a file in its default app (an exported page in the browser).
     OpenWithDefaultApp(PathBuf),
+    /// The open file, in the app the system opens such files with.
+    OpenFileInDefaultApp,
     /// Turn offline mode on or off (no remote images, no update check).
     ToggleOffline,
     /// Reveal this path (or its nearest existing folder) in Finder.
@@ -423,6 +432,12 @@ pub enum Message {
     /// User dismissed the update banner.
     DismissUpdate,
     ImageFetched(String, Result<Vec<u8>, String>),
+    /// A local image was read. Dropped when a newer read of it has started.
+    LocalImageRead {
+        key: String,
+        generation: u64,
+        result: Result<Vec<u8>, String>,
+    },
     SvgRasterized(String, Result<(Vec<u8>, u32, u32), String>),
     OpenImageZoom(String),
     ToggleViewMode,

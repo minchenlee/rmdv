@@ -49,6 +49,12 @@ for side in ${SIDES:-dark light}; do
   cp "$here/station-visit.md" "$v/notes/station-visit.md"
   r open "$v/notes/station-visit.md"; sleep 7 # until the "New file" notice is gone
   shot "$OUT/notes-$side.png"
+
+  # A web page beside the notes.
+  start_app "one-$side"
+  cp "$here/week-report.html" "$here/week-chart.svg" "$v/notes/"
+  r open "$v/notes/week-report.html"; sleep 7 # until the "New file" notice is gone
+  shot "$OUT/files-$side.png"
 done
 
 for t in ${THEMES:-one-dark one-light github-dark github-light solarized-dark solarized-light gruvbox-dark nord dracula tokyo-night}; do

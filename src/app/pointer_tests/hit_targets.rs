@@ -93,3 +93,20 @@ fn a_settings_switch_row_toggles_from_its_label() {
     assert_eq!(app.show_footer, !before, "one toggle per click");
     let _ = std::fs::remove_file(app.prefs_persistence_path.clone().unwrap());
 }
+
+#[test]
+fn only_the_selected_segment_is_filled() {
+    for pal in crate::theme::ThemePreset::ALL.map(crate::theme::palette_for) {
+        let track = segment_track(pal);
+        assert_eq!(track.background, None);
+        assert!(track.border.width > 0.0 && track.border.color.a > 0.0);
+        let rest = segment_style(false, true, button::Status::Active, pal);
+        assert_eq!(rest.background, None);
+        // The fill is opaque: what is behind the window never reaches the label.
+        let selected = segment_style(true, true, button::Status::Active, pal);
+        assert_eq!(selected.background, Some(Background::Color(pal.thumb())));
+        assert_eq!(pal.thumb().a, 1.0);
+        let contrast = crate::theme::contrast_ratio(pal.fg, pal.thumb());
+        assert!(contrast >= 3.0, "label on the fill: {contrast:.2}");
+    }
+}

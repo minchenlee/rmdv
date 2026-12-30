@@ -499,22 +499,23 @@ pub(in crate::app) fn hover_row<'a>(
     }
 }
 
-/// Background for a list row: only the keyboard selection is filled, so
-/// hover and selection show as one highlighted row.
-/// The groove a segmented control's options sit in.
+/// The outline around a segmented control's options: a capsule with a line
+/// and no fill, so a translucent window shows through it.
 pub(in crate::app) fn segment_track(pal: Palette) -> container::Style {
     container::Style {
-        background: Some(pal.chip().into()),
+        background: None,
         border: Border {
-            radius: theme::radius::TRACK.into(),
-            ..Default::default()
+            color: pal.segment_outline(),
+            width: 1.0,
+            radius: theme::radius::PILL.into(),
         },
         ..Default::default()
     }
 }
 
-/// One option of a segmented control. The selected one is a raised thumb:
-/// white with a soft shadow on light themes, a lighter step on dark ones.
+/// One option of a segmented control. Only the selected one is filled: a
+/// raised capsule, white with a soft shadow on light themes, a lighter step
+/// on dark ones. Its fill is opaque, so its label reads over any wallpaper.
 pub(in crate::app) fn segment_style(
     selected: bool,
     enabled: bool,
@@ -543,13 +544,15 @@ pub(in crate::app) fn segment_style(
         border: Border {
             color: border,
             width: 1.0,
-            radius: theme::radius::SM.into(),
+            radius: theme::radius::PILL.into(),
         },
         shadow,
         ..Default::default()
     }
 }
 
+/// Background for a list row: only the keyboard selection is filled, so
+/// hover and selection show as one highlighted row.
 pub(in crate::app) fn list_row_style(
     selected: bool,
     pal: Palette,

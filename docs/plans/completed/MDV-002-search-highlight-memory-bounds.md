@@ -1,6 +1,6 @@
 # MDV-002 — Bound search and highlight memory
 
-State: submitted
+State: done
 Owner / accountable lead: unassigned
 Active writer: none
 Created: 2026-07-18

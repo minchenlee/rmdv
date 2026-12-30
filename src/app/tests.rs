@@ -94,8 +94,8 @@ fn sidebar_titlebar_reserve_collapses_only_for_fullscreen() {
 
     #[cfg(not(target_os = "macos"))]
     {
-        assert_eq!(sidebar_titlebar_reserve_for_fullscreen(true), 0.0);
-        assert_eq!(sidebar_titlebar_reserve_for_fullscreen(false), 0.0);
+        assert_eq!(sidebar_titlebar_reserve_for_fullscreen(true), 2.0);
+        assert_eq!(sidebar_titlebar_reserve_for_fullscreen(false), 2.0);
     }
 }
 
@@ -8553,4 +8553,32 @@ fn command_palette_offers_html_export_and_offline_mode() {
     assert!(labels
         .iter()
         .any(|l| *l == "Turn Offline Mode On" || *l == "Turn Offline Mode Off"));
+}
+
+#[test]
+fn printing_needs_an_open_markdown_document() {
+    let toast = |app: &App| {
+        app.toast
+            .as_ref()
+            .map(|t| t.text.clone())
+            .unwrap_or_default()
+    };
+    for message in [Message::ExportPdf, Message::PrintDocument] {
+        let mut app = App::default();
+        let _ = app.update(message.clone());
+        assert_eq!(toast(&app), "No file open");
+        for name in ["/tmp/a.json", "/tmp/a.tex"] {
+            app.file = Some(PathBuf::from(name));
+            let _ = app.update(message.clone());
+            assert!(toast(&app).starts_with("Only Markdown"), "{name}");
+        }
+        app.file = Some(PathBuf::from("/tmp/a.md"));
+        let _ = app.update(message);
+        assert!(toast(&app).contains('…'), "{}", toast(&app));
+    }
+    let mut app = App::default();
+    let _ = app.update(Message::PrintDone(Ok(Printed::Saved("/tmp/a.pdf".into()))));
+    assert_eq!(toast(&app), "Exported a.pdf");
+    let _ = app.update(Message::PrintDone(Ok(Printed::DialogForPdf)));
+    assert!(toast(&app).contains("Save as PDF"));
 }
