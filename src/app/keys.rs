@@ -700,6 +700,7 @@ fn rich_editing_key_message(
         "p" if cmd && mods.shift() => Message::OpenCommandPalette,
         "P" if cmd => Message::OpenCommandPalette,
         "p" if cmd => Message::OpenFileFinder,
+        "n" | "N" if cmd && !mods.shift() && !mods.alt() => Message::NewFile,
         "o" if cmd => Message::OpenFolderPicker,
         "f" | "F" if cmd && mods.shift() => Message::OpenVaultSearch,
         "f" if cmd => Message::ToggleSearch,
@@ -991,6 +992,7 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
                 "p" if cmd && mods.shift() => Message::OpenCommandPalette,
                 "P" if cmd => Message::OpenCommandPalette,
                 "p" if cmd => Message::OpenFileFinder,
+                "n" | "N" if cmd && !mods.shift() && !mods.alt() => Message::NewFile,
                 "o" if cmd => Message::OpenFolderPicker,
                 "." if cmd && mods.shift() => Message::ToggleHidden,
                 ">" if cmd => Message::ToggleHidden,
@@ -1019,6 +1021,9 @@ pub(super) fn key_message(context: KeyContext, ev: iced::Event, reader_copied: b
             "p" if cmd && mods.shift() => return Message::OpenCommandPalette,
             "P" if cmd => return Message::OpenCommandPalette,
             "p" if cmd => return Message::OpenFileFinder,
+            "n" | "N" if cmd && !mods.shift() && !mods.alt() && !overlay_open => {
+                return Message::NewFile;
+            }
             "k" | "K"
                 if cmd
                     && !mods.shift()

@@ -219,6 +219,8 @@ use preview_worker::*;
 pub use printing::Printed;
 use scroll_tasks::*;
 use settings::*;
+pub(crate) use tree_ops::is_scratch_path;
+use tree_ops::scratch_store_path;
 #[cfg(test)]
 use tree_ops::take_trashed_for_tests;
 use types::*;
@@ -487,6 +489,14 @@ pub struct App {
     pub full_mindmap_progress: Option<FullMindmapProgress>,
     pub custom_themes: Vec<crate::theme_load::CustomTheme>,
     pub theme_id: crate::theme::ThemeId,
+    /// Theme active before opening the live-preview theme picker, restored on
+    /// Esc or click outside.
+    theme_preview_origin: Option<crate::theme::ThemeId>,
+    /// Unsaved in-memory scratch documents (`rmdv-scratch://...` -> text),
+    /// persisted in app data across launches until saved to disk or closed.
+    scratch_notes: std::collections::BTreeMap<PathBuf, String>,
+    /// Where `scratch_notes` are saved (`None` in tests).
+    scratch_store: Option<PathBuf>,
     pub image_cache: ImageCache,
     pub zoom_url: Option<String>,
     pub view_mode: ViewMode,
@@ -763,6 +773,12 @@ pub struct App {
     glass_window: Option<iced::window::Id>,
     /// The last (visible, dark) state pushed to the blur view.
     glass_applied: Option<(bool, bool)>,
+    /// The main window handle used to tint the native title bar on Windows.
+    #[allow(dead_code)]
+    titlebar_window: Option<iced::window::Id>,
+    /// Last `(caption_rgb, text_rgb, border_rgb, dark)` pushed to the title bar.
+    #[allow(dead_code)]
+    titlebar_applied: Option<(u32, u32, u32, bool)>,
     /// The system's appearance settings, as last reported.
     system: crate::system_look::SystemLook,
     /// This window has the keyboard; its chrome is quieter while it does not.
@@ -945,6 +961,9 @@ impl Default for App {
             full_mindmap_progress: None,
             custom_themes: Vec::new(),
             theme_id: crate::theme::ThemeId::Preset(preset),
+            theme_preview_origin: None,
+            scratch_notes: std::collections::BTreeMap::new(),
+            scratch_store: None,
             image_cache: ImageCache::default(),
             zoom_url: None,
             view_mode: ViewMode::Rendered,
@@ -1087,6 +1106,8 @@ impl Default for App {
             glass_capable,
             glass_window: None,
             glass_applied: None,
+            titlebar_window: None,
+            titlebar_applied: None,
             system,
             window_active: true,
             edited_shown: false,
@@ -1548,8 +1569,11 @@ impl App {
                 Some(WorkspaceNodeId::File(selected)) if selected == &path
             )
         });
+        let scratch = is_scratch_path(&path);
         self.bump_file_refresh_generation();
-        self.remember_recent_file(&path);
+        if !scratch {
+            self.remember_recent_file(&path);
+        }
         let mut resume = Task::none();
         if switching_file {
             self.reader_keys = self.tree_opening.take().as_ref() != Some(&path);
@@ -1558,7 +1582,7 @@ impl App {
             self.leave_source_view();
         }
         let mut folder = Task::none();
-        if self.workspace.is_none() {
+        if self.workspace.is_none() && !scratch {
             if let Some(parent) = path.parent().map(PathBuf::from) {
                 folder = self.show_folder(parent, false, false);
             }
@@ -1567,12 +1591,15 @@ impl App {
         // tab after ⌘-click); a tab switch already points at it. A reload of
         // the open file (live reload, ⌘R) leaves the tabs as they are.
         let reload = self.file.as_deref() == Some(path.as_path());
-        self.reading_log.touch(&path);
+        if !scratch {
+            self.reading_log.touch(&path);
+        }
         if pending_tab_restore.is_none() && (!reload || self.pending_new_tab.is_some()) {
             self.show_file_in_tab(&path);
         }
         // A tab, Back, or a jump to a line brings its own position.
         if switching_file
+            && !scratch
             && pending_tab_restore.is_none()
             && history_restore.is_none()
             && self.pending_nav.is_none()
@@ -1603,13 +1630,20 @@ impl App {
         };
         let view_only_before =
             std::mem::replace(&mut self.view_only, view_only).filter(|_| !switching_file);
-        crate::encoding::accept(&path, &src);
+        if !scratch {
+            crate::encoding::accept(&path, &src);
+        }
         self.source = src;
-        let text_before = std::mem::replace(&mut self.saved_source, self.source.clone());
+        let baseline = if scratch {
+            String::new()
+        } else {
+            self.source.clone()
+        };
+        let text_before = std::mem::replace(&mut self.saved_source, baseline);
         let file_before = self.file.replace(path.clone());
-        self.dirty = false;
+        self.dirty = scratch && !self.source.is_empty();
         self.external_conflict = None;
-        let recovered = if switching_file {
+        let recovered = if switching_file && !scratch {
             self.offer_draft(&path)
         } else {
             Task::none()
@@ -2032,7 +2066,7 @@ impl App {
         self.refresh_seq = self.refresh_seq.wrapping_add(1);
         let refresh_id = self.refresh_seq;
         let has_workspace = self.workspace.is_some();
-        let has_file = self.file.is_some();
+        let has_file = self.file.is_some() && !self.is_scratch_open();
         if has_file {
             // Refresh is the latest file-read intent. A generic load that
             // started before this command must not later replace its result.
@@ -2552,6 +2586,8 @@ impl App {
         let mut app = Self::default();
         app.drafts.root = crate::drafts::default_root();
         app.launch_store = crate::launch_guard::default_store();
+        app.scratch_store = scratch_store_path();
+        app.load_scratch_notes();
         let seen = app.open_seen(crate::seen::default_root());
         let mut errs = Vec::new();
         let mut combined = crate::theme_load::bundled().clone();
@@ -3193,10 +3229,11 @@ impl App {
         }
         let ids: HashSet<BlockId> = parsed.iter().map(|(id, _)| *id).collect();
         self.height_cache.retain(&ids);
-        // Callout fold keys are content hashes, kept while the callout is.
+        // Callout and code-block fold keys are content hashes, kept while present.
         let mut callouts = Vec::new();
         for (_, b) in parsed.iter() {
             crate::render::collect_callout_keys(b, &mut callouts);
+            crate::render::collect_code_keys(b, &mut callouts);
         }
         self.folded
             .retain(|id| ids.contains(id) || callouts.contains(id));
@@ -3640,6 +3677,7 @@ impl App {
         };
         let mut items = vec![
             ("Open Settings  ⌘,", Message::OpenSettings),
+            ("New File…  ⌘N", Message::NewFile),
             ("Open Folder…  ⌘O", Message::OpenFolderPicker),
             ("Refresh File / Folder  ⌘R", Message::Refresh),
             (
@@ -3966,7 +4004,9 @@ impl App {
             iced::Event::Window(event) => file_drag_message(event),
             _ => None,
         });
-        let watcher = crate::watch::watch_subscription(self.file.clone()).map(Message::FileChanged);
+        let watcher =
+            crate::watch::watch_subscription(self.file.clone().filter(|p| !is_scratch_path(p)))
+                .map(Message::FileChanged);
         let theme_watcher =
             crate::theme_watch::watch_subscription().map(|()| Message::ThemeFilesChanged);
         let folder_watcher = crate::folder_watch::subscription(self.watched_folder())

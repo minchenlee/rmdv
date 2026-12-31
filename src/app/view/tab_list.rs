@@ -148,10 +148,10 @@ fn tab_row<'a>(
         .on_enter(Message::TabEnter(index))
         .on_exit(Message::TabExit(index))
         .on_middle_press(Message::TabClose(index));
-    label_tip(
-        row,
-        tab.path.to_string_lossy().into_owned(),
-        Position::Right,
-        pal,
-    )
+    let tip_text = if crate::app::is_scratch_path(&tab.path) {
+        format!("Unsaved draft ({} to save)", crate::platform::keys("⌘S"))
+    } else {
+        tab.path.to_string_lossy().into_owned()
+    };
+    label_tip(row, tip_text, Position::Right, pal)
 }

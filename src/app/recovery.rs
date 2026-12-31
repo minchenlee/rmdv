@@ -28,12 +28,17 @@ pub(super) struct Drafts {
 
 impl App {
     /// After every message: write a draft soon when there are new unsaved
-    /// edits, and remove the draft once there are none.
+    /// edits, and remove the draft once there are none. Scratch tabs are
+    /// persisted through `scratch_notes` without triggering a recovery banner.
     pub(super) fn sync_draft(&mut self) -> Option<Task<Message>> {
         if self.drafts.root.is_none() || self.window_closing {
             return None;
         }
-        let open = if self.dirty { self.file.as_ref() } else { None };
+        let open = if self.dirty && !self.is_scratch_open() {
+            self.file.as_ref()
+        } else {
+            None
+        };
         let mut remove = None;
         if self.drafts.kept.is_some() && self.drafts.kept.as_ref() != open {
             if let Some(file) = self.drafts.kept.take() {
@@ -42,7 +47,9 @@ impl App {
             }
         }
         let stale = self.drafts.generation != Some(self.file_refresh_generation);
-        if !(self.dirty && self.file.is_some() && stale) || self.drafts.armed {
+        if !(self.dirty && !self.is_scratch_open() && self.file.is_some() && stale)
+            || self.drafts.armed
+        {
             return remove;
         }
         self.drafts.armed = true;
@@ -58,6 +65,9 @@ impl App {
     /// The draft timer fired: write the text as it is now.
     pub(super) fn draft_due(&mut self) -> Task<Message> {
         self.drafts.armed = false;
+        if self.is_scratch_open() {
+            return Task::none();
+        }
         // Taking the text can find that it matches the file again.
         let text = self.current_text();
         let (true, Some(path), Some(root)) =

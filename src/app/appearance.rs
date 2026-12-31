@@ -1,6 +1,7 @@
 //! The app beside the rest of the system: which theme goes with a light and
-//! a dark system, the Accessibility display options, and how the window looks
-//! while another one is active.
+//! a dark system, the Accessibility display options, live theme previewing,
+//! native Windows title-bar tinting, and how the window looks while another
+//! one is active.
 
 use super::*;
 use crate::system_look::{SystemLook, TitlebarDoubleClick};
@@ -92,6 +93,84 @@ impl App {
         self.switch_typography(typography)
     }
 
+    /// Open the live-preview theme picker, remembering the current theme so
+    /// Esc or clicking outside restores it.
+    pub(super) fn open_theme_picker(&mut self) -> Task<Message> {
+        let origin = self
+            .theme_preview_origin
+            .clone()
+            .unwrap_or_else(|| self.theme_id.clone());
+        self.open_overlay(Overlay::ThemePicker);
+        self.theme_preview_origin = Some(origin.clone());
+        let themes = self.filtered_themes();
+        let idx = themes
+            .iter()
+            .position(|t| t.matches_current(&origin))
+            .unwrap_or(0);
+        self.overlay_selected = idx;
+        let focus = iced::widget::operation::focus(Self::overlay_input_id());
+        let scroll = self.scroll_overlay_to_cursor_with_len(themes.len());
+        Task::batch([focus, scroll])
+    }
+
+    /// Toggle the live-preview theme picker from the toolbar/sidebar button.
+    pub(super) fn toggle_theme_picker(&mut self) -> Task<Message> {
+        if self.overlay == Overlay::ThemePicker {
+            self.overlay = Overlay::None;
+            return self.revert_theme_preview();
+        }
+        self.open_theme_picker()
+    }
+
+    /// Temporarily apply whichever theme is currently highlighted in the theme
+    /// picker without writing preferences.
+    pub(super) fn preview_selected_theme(&mut self) -> Task<Message> {
+        if self.overlay != Overlay::ThemePicker {
+            return Task::none();
+        }
+        let Some(entry) = self.filtered_themes().get(self.overlay_selected).cloned() else {
+            return Task::none();
+        };
+        let id = entry.id();
+        if id == self.theme_id {
+            return Task::none();
+        }
+        let reader = self.install_theme(id);
+        Task::batch([reader, self.theme_changed()])
+    }
+
+    /// Restore the theme that was active when the live theme picker opened.
+    pub(super) fn revert_theme_preview(&mut self) -> Task<Message> {
+        let Some(origin) = self.theme_preview_origin.take() else {
+            return Task::none();
+        };
+        if origin == self.theme_id {
+            return Task::none();
+        }
+        let reader = self.install_theme(origin);
+        Task::batch([reader, self.theme_changed()])
+    }
+
+    /// When the theme picker filter is cleared, snap the preview and selection
+    /// back to the theme active before the picker opened.
+    pub(super) fn reset_theme_preview_to_origin(&mut self) -> Task<Message> {
+        let Some(origin) = self.theme_preview_origin.clone() else {
+            return Task::none();
+        };
+        let themes = self.filtered_themes();
+        let idx = themes
+            .iter()
+            .position(|t| t.matches_current(&origin))
+            .unwrap_or(0);
+        self.overlay_selected = idx;
+        let scroll = self.scroll_overlay_to_cursor_with_len(themes.len());
+        if origin == self.theme_id {
+            return scroll;
+        }
+        let reader = self.install_theme(origin);
+        Task::batch([reader, self.theme_changed(), scroll])
+    }
+
     /// Re-apply the theme the last session ended with. An unknown slug (a
     /// deleted custom theme) keeps the system default.
     pub(super) fn restore_saved_theme(&mut self) {
@@ -175,6 +254,7 @@ impl App {
 
     /// The person picked a theme: show it, save it and name it.
     pub(super) fn pick_theme(&mut self, id: theme::ThemeId) -> Task<Message> {
+        self.theme_preview_origin = None;
         let label = self.theme_label(&id);
         let reader = self.install_theme(id);
         self.persist_theme();
@@ -256,5 +336,48 @@ impl App {
             })
             .discard()
         }))
+    }
+
+    /// Push the active theme's colors to the native Windows title bar when
+    /// the caption, text, border, or dark-mode bit changes.
+    pub(super) fn sync_titlebar(&mut self) -> Option<Task<Message>> {
+        #[cfg(not(windows))]
+        {
+            None
+        }
+        #[cfg(windows)]
+        {
+            let id = self.titlebar_window?;
+            let caption =
+                if self.full_mindmap.is_none() && self.sidebar_open && self.workspace.is_some() {
+                    self.palette.sidebar
+                } else {
+                    self.palette.bg
+                };
+            let chrome = self.window_chrome(self.palette);
+            let text = if self.window_active {
+                chrome.fg
+            } else {
+                chrome.muted
+            };
+            let dark = theme::relative_luminance(caption) < 0.18;
+            let border = theme::mix(caption, self.palette.fg, if dark { 0.14 } else { 0.18 });
+            let key = (
+                crate::system_look::colorref(caption),
+                crate::system_look::colorref(text),
+                crate::system_look::colorref(border),
+                dark,
+            );
+            if self.titlebar_applied == Some(key) {
+                return None;
+            }
+            self.titlebar_applied = Some(key);
+            Some(
+                iced::window::run(id, move |window| {
+                    crate::system_look::set_titlebar_colors(window, caption, text, border, dark);
+                })
+                .discard(),
+            )
+        }
     }
 }

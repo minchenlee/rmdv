@@ -1838,6 +1838,79 @@ pub fn callout_key(b: &Block) -> BlockId {
     BlockId(crate::parser::content_key(b) ^ 0xC0A1_1007_F01D_5EED)
 }
 
+/// The fold-state key of a code block: its content hash, salted so it never
+/// equals a heading's or callout's key in the same fold set.
+pub fn code_block_key(lang: Option<&str>, code: &str) -> BlockId {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    (lang.unwrap_or(""), code).hash(&mut h);
+    BlockId(h.finish() ^ 0xC0DE_B10C_E8DA_1107)
+}
+
+/// Push the [`code_block_key`] of every code block in `b`.
+pub fn collect_code_keys(b: &Block, out: &mut Vec<BlockId>) {
+    match b {
+        Block::CodeBlock { lang, code, .. } => out.push(code_block_key(lang.as_deref(), code)),
+        Block::Callout { blocks, .. } | Block::Blockquote(blocks) => {
+            blocks.iter().for_each(|x| collect_code_keys(x, out))
+        }
+        Block::List { items, .. } => items
+            .iter()
+            .flat_map(|i| i.blocks.iter())
+            .for_each(|x| collect_code_keys(x, out)),
+        _ => {}
+    }
+}
+
+/// Human-friendly label for a code fence info string.
+pub(crate) fn code_lang_label(info: Option<&str>) -> String {
+    let word = info
+        .unwrap_or("")
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim();
+    if word.is_empty() {
+        return "Code".to_string();
+    }
+    match word.to_ascii_lowercase().as_str() {
+        "rs" | "rust" => "Rust".to_string(),
+        "py" | "python" => "Python".to_string(),
+        "js" | "javascript" | "jsx" | "mjs" | "cjs" => "JavaScript".to_string(),
+        "ts" | "typescript" | "tsx" => "TypeScript".to_string(),
+        "sh" | "bash" | "zsh" | "shell" => "Bash".to_string(),
+        "c" => "C".to_string(),
+        "cpp" | "c++" | "cc" | "cxx" | "hpp" => "C++".to_string(),
+        "go" | "golang" => "Go".to_string(),
+        "html" | "htm" => "HTML".to_string(),
+        "css" => "CSS".to_string(),
+        "java" => "Java".to_string(),
+        "json" => "JSON".to_string(),
+        "md" | "markdown" => "Markdown".to_string(),
+        "sql" => "SQL".to_string(),
+        "toml" => "TOML".to_string(),
+        "yaml" | "yml" => "YAML".to_string(),
+        "txt" | "text" | "plain" => "Plain text".to_string(),
+        _ => {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => "Code".to_string(),
+            }
+        }
+    }
+}
+
+/// Number of lines in a code block, ignoring a single trailing newline.
+pub(crate) fn code_line_count(code: &str) -> usize {
+    let trimmed = code.trim_end_matches('\n');
+    if trimmed.is_empty() {
+        0
+    } else {
+        trimmed.lines().count()
+    }
+}
+
 /// Push the [`callout_key`] of every foldable callout in `b`.
 pub fn collect_callout_keys(b: &Block, out: &mut Vec<BlockId>) {
     match b {

@@ -1,10 +1,26 @@
-//! File operations from the file tree's context menu (MDV-048 P6): New
-//! File, New Folder, inline Rename, and Move to Trash. Every operation acts
-//! inside the workspace root only, also when a symbolic link in the tree
-//! leads out of it; every failure says why in a toast.
+//! File operations from the file tree's context menu (MDV-048 P6) and
+//! in-memory scratch documents: New File (untitled memory buffer), New Folder,
+//! inline Rename, Move to Trash, and saving scratch tabs to disk on Ctrl+S.
+//! Every tree operation acts inside the workspace root only, also when a
+//! symbolic link in the tree leads out of it; every failure says why in a
+//! toast.
 
 use super::*;
+use std::collections::BTreeMap;
 use std::path::Component;
+
+const SCRATCH_PREFIX: &str = "rmdv-scratch://";
+
+/// True when `path` identifies an unsaved in-memory scratch document.
+pub(crate) fn is_scratch_path(path: &Path) -> bool {
+    path.to_str().is_some_and(|s| s.starts_with(SCRATCH_PREFIX))
+}
+
+/// Where in-memory scratch documents are persisted across restarts
+/// (`<data dir>/rmdv/scratch.json`). Never touches user folders.
+pub(super) fn scratch_store_path() -> Option<PathBuf> {
+    dirs::data_local_dir().map(|d| d.join("rmdv").join("scratch.json"))
+}
 
 #[cfg(test)]
 thread_local! {
@@ -155,6 +171,253 @@ fn trash_item(path: &Path) -> Result<(), String> {
 }
 
 impl App {
+    /// True when the active document is an unsaved in-memory scratch buffer.
+    pub(crate) fn is_scratch_open(&self) -> bool {
+        self.file.as_deref().is_some_and(is_scratch_path)
+    }
+
+    pub(super) fn load_scratch_notes(&mut self) {
+        let Some(store) = self.scratch_store.as_deref() else {
+            return;
+        };
+        let Ok(bytes) = std::fs::read(store) else {
+            return;
+        };
+        if let Ok(map) = serde_json::from_slice::<BTreeMap<PathBuf, String>>(&bytes) {
+            self.scratch_notes = map
+                .into_iter()
+                .filter(|(p, _)| is_scratch_path(p))
+                .collect();
+        }
+    }
+
+    pub(super) fn persist_scratch_notes(&self) {
+        let Some(store) = self.scratch_store.as_deref() else {
+            return;
+        };
+        if self.scratch_notes.is_empty() {
+            let _ = std::fs::remove_file(store);
+            return;
+        }
+        if let Ok(json) = serde_json::to_vec(&self.scratch_notes) {
+            let _ = crate::fs_atomic::write_private(store, &json);
+        }
+    }
+
+    fn current_doc_text(&mut self) -> String {
+        if let Some(editor) = &self.editor {
+            return editor.text();
+        }
+        self.rich_settle_now();
+        self.source.clone()
+    }
+
+    /// Captures the open scratch document's current text into memory and app-data
+    /// storage so closing or restarting never loses unsaved edits.
+    pub(super) fn sync_active_scratch(&mut self) {
+        let Some(path) = self.file.clone().filter(|p| is_scratch_path(p)) else {
+            return;
+        };
+        let text = self.current_doc_text();
+        if self.scratch_notes.get(&path) != Some(&text) {
+            self.scratch_notes.insert(path, text);
+            self.persist_scratch_notes();
+        }
+    }
+
+    /// Drops scratch payloads whose tabs were explicitly closed before exit.
+    pub(super) fn prune_closed_scratch_notes(&mut self) {
+        let before = self.scratch_notes.len();
+        self.scratch_notes
+            .retain(|path, _| self.tabs.position_of(path).is_some());
+        if self.scratch_notes.len() != before {
+            self.persist_scratch_notes();
+        }
+    }
+
+    fn next_scratch_path(&self) -> PathBuf {
+        (1..)
+            .map(|n| match n {
+                1 => PathBuf::from(format!("{SCRATCH_PREFIX}Untitled.md")),
+                n => PathBuf::from(format!("{SCRATCH_PREFIX}Untitled {n}.md")),
+            })
+            .find(|path| {
+                !self.scratch_notes.contains_key(path)
+                    && self.tabs.position_of(path).is_none()
+                    && !self.closed_tabs.iter().any(|(_, t)| &t.path == path)
+            })
+            .expect("an unused scratch name")
+    }
+
+    /// Creates a new empty in-memory scratch document and places the caret at
+    /// the start ready for typing. Nothing is written to user folders until saved.
+    pub(super) fn create_scratch_tab(&mut self) -> Task<Message> {
+        if self.dirty_after_autosave() {
+            return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
+        }
+        if self.tabs_full() {
+            return self.tabs_full_toast();
+        }
+        self.sync_active_scratch();
+        let checkpoint = self.checkpoint_active_tab();
+        self.invalidate_pending_tab_restore();
+        if self.full_mindmap.is_some() {
+            self.cancel_full_mindmap_verification();
+            self.reset_full_mindmap_preview_window();
+            self.full_mindmap = None;
+        }
+        self.settings_open = false;
+        self.vault_open = false;
+        self.overlay = Overlay::None;
+        self.picker = None;
+        let path = self.next_scratch_path();
+        self.scratch_notes.insert(path.clone(), String::new());
+        self.persist_scratch_notes();
+        if !self.tabs.is_empty() {
+            self.pending_new_tab = Some(path.clone());
+        }
+        let open = self.apply_loaded_file_now(path, String::new(), None, None);
+        if let Some(rd) = self.rich.doc.as_mut() {
+            if let Some(first) = rd
+                .doc
+                .nodes()
+                .first()
+                .filter(|n| n.is_text())
+                .map(|n| n.id())
+            {
+                rd.doc
+                    .set_selection(Some(crate::doc::Selection::caret(crate::doc::Pos {
+                        node: first,
+                        byte: 0,
+                    })));
+                rd.show_selection();
+            }
+        }
+        self.reader_keys = true;
+        Task::batch([checkpoint, open])
+    }
+
+    /// Opens the system Save dialog to write an in-memory scratch buffer to disk.
+    pub(super) fn pick_save_scratch_file(&mut self, scratch_path: PathBuf) -> Task<Message> {
+        let start_dir = self
+            .workspace
+            .clone()
+            .or_else(dirs::document_dir)
+            .or_else(dirs::home_dir);
+        let fallback_name = scratch_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Untitled.md".to_string());
+        let default_name = start_dir
+            .as_deref()
+            .and_then(|dir| {
+                untitled_path(dir, false)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+            })
+            .unwrap_or(fallback_name);
+        iced::window::latest()
+            .and_then(move |id| {
+                let start_dir = start_dir.clone();
+                let default_name = default_name.clone();
+                iced::window::run(id, move |window| {
+                    let mut dialog = rfd::AsyncFileDialog::new()
+                        .set_parent(window)
+                        .set_title("Save File")
+                        .set_file_name(&default_name)
+                        .add_filter(
+                            "Markdown",
+                            &["md", "markdown", "mdown", "mkdn", "mkd", "mdx"],
+                        )
+                        .add_filter("Text", &["txt", "tex"])
+                        .add_filter("All Files", &["*"]);
+                    if let Some(dir) = &start_dir {
+                        dialog = dialog.set_directory(dir);
+                    }
+                    dialog.save_file()
+                })
+            })
+            .then(Task::future)
+            .map(move |picked| {
+                Message::SaveScratchPicked(
+                    scratch_path.clone(),
+                    picked.map(|h| h.path().to_path_buf()),
+                )
+            })
+    }
+
+    /// Writes `scratch_path` to `target` on disk and converts the open tab into
+    /// a normal file tab in place.
+    pub(super) fn save_scratch_to_disk(
+        &mut self,
+        scratch_path: PathBuf,
+        target: PathBuf,
+    ) -> Task<Message> {
+        if self.file.as_ref() != Some(&scratch_path) {
+            return Task::none();
+        }
+        let path = match (target.parent(), target.file_name()) {
+            (Some(parent), Some(name)) => std::fs::canonicalize(parent)
+                .map(|real| real.join(name))
+                .unwrap_or(target),
+            _ => target,
+        };
+        let text = self.current_doc_text();
+        if let Err(error) = crate::doc_save::ticket(&path).run(|p| crate::doc_save::write(p, &text))
+        {
+            return self.show_error_toast(format!("save failed: {error}"));
+        }
+        self.scratch_notes.remove(&scratch_path);
+        self.persist_scratch_notes();
+        if let Some(tab) = self.tabs.active_tab_mut() {
+            if tab.path == scratch_path {
+                tab.path = path.clone();
+                tab.root = self.workspace.clone();
+            }
+        }
+        let active = self.tabs.active;
+        if let Some(dup) = (0..self.tabs.len())
+            .find(|&i| i != active && self.tabs.get(i).is_some_and(|t| t.path == path))
+        {
+            let _ = self.tabs.close(dup);
+        }
+        self.persist_tabs_now();
+        if is_tex_path(Some(&path)) || document_kind(Some(&path)).is_one_block() {
+            let load = self.apply_loaded_file_now(path, text, None, None);
+            return Task::batch([load, self.show_toast("✓ Saved".into())]);
+        }
+        self.bump_file_refresh_generation();
+        crate::encoding::accept(&path, &text);
+        self.source = text.clone();
+        self.saved_source = text.clone();
+        self.dirty = false;
+        self.file = Some(path.clone());
+        self.rich.last_written = Some(text);
+        if let Some(rd) = self.rich.doc.as_mut() {
+            rd.path = path.clone();
+            rd.doc.mark_saved();
+        }
+        self.remember_recent_file(&path);
+        self.reading_log.touch(&path);
+        self.persist_reading_log();
+        let mut tasks = Vec::new();
+        if self.workspace.is_none() {
+            if let Some(parent) = path.parent().map(PathBuf::from) {
+                tasks.push(self.show_folder(parent, false, false));
+            }
+        } else if self
+            .workspace
+            .as_deref()
+            .is_some_and(|root| path.starts_with(root))
+            && !self.folder_unread()
+            && self.full_mindmap.is_none()
+        {
+            tasks.push(self.reindex_workspace());
+        }
+        tasks.push(self.show_toast("✓ Saved".into()));
+        Task::batch(tasks)
+    }
+
     /// The workspace root, while the file tree can change files.
     fn tree_ops_root(&self) -> Option<PathBuf> {
         if self.full_mindmap.is_some() {
@@ -536,7 +799,7 @@ impl App {
     }
 
     /// Close the open document and show the welcome page.
-    fn close_document(&mut self) {
+    pub(super) fn close_document(&mut self) {
         self.supersede_file_loads();
         self.invalidate_pending_watcher_reload();
         self.invalidate_pending_tab_restore();

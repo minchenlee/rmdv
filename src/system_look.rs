@@ -4,7 +4,8 @@
 //! Iced pins the window's own appearance to the active theme, so Winit never
 //! reports a system change (it only does for a window without one). This
 //! module asks AppKit instead, and listens to the notifications that System
-//! Settings sends.
+//! Settings sends. On Windows it also tints the native DWM title bar to match
+//! the active theme.
 
 use iced::Color;
 
@@ -41,6 +42,12 @@ impl TitlebarDoubleClick {
             _ => TitlebarDoubleClick::Zoom,
         }
     }
+}
+
+/// Packs an opaque `Color` into a Win32 `COLORREF` (`0x00BBGGRR`).
+pub fn colorref(color: Color) -> u32 {
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    byte(color.r) | (byte(color.g) << 8) | (byte(color.b) << 16)
 }
 
 #[cfg(target_os = "macos")]
@@ -225,11 +232,21 @@ mod imp {
             window.setDocumentEdited(edited);
         }
     }
+
+    pub fn set_titlebar_colors(
+        _window: &dyn iced::window::Window,
+        _caption: Color,
+        _text: Color,
+        _border: Color,
+        _dark: bool,
+    ) {
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
 mod imp {
     use super::{SystemLook, TitlebarDoubleClick};
+    use iced::Color;
 
     pub fn current() -> SystemLook {
         SystemLook {
@@ -250,9 +267,100 @@ mod imp {
     }
 
     pub fn set_document_edited(_window: &dyn iced::window::Window, _edited: bool) {}
+
+    /// Tints the native Windows caption bar, title text, and 1 px frame border
+    /// via DWM to match the active theme. On Windows 10 the color attributes
+    /// are unsupported and safely ignored while dark/light mode still applies.
+    #[cfg(windows)]
+    pub fn set_titlebar_colors(
+        window: &dyn iced::window::Window,
+        caption: Color,
+        text: Color,
+        border: Color,
+        dark: bool,
+    ) {
+        use iced::window::raw_window_handle::RawWindowHandle;
+
+        #[link(name = "dwmapi")]
+        extern "system" {
+            fn DwmSetWindowAttribute(
+                hwnd: *mut std::ffi::c_void,
+                attribute: u32,
+                pv_attribute: *const std::ffi::c_void,
+                cb_attribute: u32,
+            ) -> i32;
+        }
+
+        const DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1: u32 = 19;
+        const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+        const DWMWA_BORDER_COLOR: u32 = 34;
+        const DWMWA_CAPTION_COLOR: u32 = 35;
+        const DWMWA_TEXT_COLOR: u32 = 36;
+
+        let Ok(handle) = window.window_handle() else {
+            return;
+        };
+        let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+            return;
+        };
+        let hwnd = win32.hwnd.get() as *mut std::ffi::c_void;
+        let dark_mode: i32 = i32::from(dark);
+        let caption_rgb = super::colorref(caption);
+        let text_rgb = super::colorref(text);
+        let border_rgb = super::colorref(border);
+
+        // SAFETY: `hwnd` is Winit's live Win32 window handle on the UI thread,
+        // and each pointer/byte-length pair matches its documented DWM input.
+        unsafe {
+            let hr = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                (&dark_mode as *const i32).cast(),
+                std::mem::size_of::<i32>() as u32,
+            );
+            if hr < 0 {
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1,
+                    (&dark_mode as *const i32).cast(),
+                    std::mem::size_of::<i32>() as u32,
+                );
+            }
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_CAPTION_COLOR,
+                (&caption_rgb as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_TEXT_COLOR,
+                (&text_rgb as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                (&border_rgb as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub fn set_titlebar_colors(
+        _window: &dyn iced::window::Window,
+        _caption: Color,
+        _text: Color,
+        _border: Color,
+        _dark: bool,
+    ) {
+    }
 }
 
-pub use imp::{current, install, set_document_edited, subscription, titlebar_double_click};
+pub use imp::{
+    current, install, set_document_edited, set_titlebar_colors, subscription, titlebar_double_click,
+};
 
 #[cfg(test)]
 mod tests {
@@ -269,5 +377,13 @@ mod tests {
             Minimize
         );
         assert_eq!(TitlebarDoubleClick::from_default(Some("None")), Nothing);
+    }
+
+    #[test]
+    fn colorref_packs_rgb_in_bgr_byte_order() {
+        let tokyo_bg = Color::from_rgb(36.0 / 255.0, 40.0 / 255.0, 59.0 / 255.0);
+        assert_eq!(colorref(tokyo_bg), 0x003B_2824);
+        assert_eq!(colorref(Color::BLACK), 0x0000_0000);
+        assert_eq!(colorref(Color::WHITE), 0x00FF_FFFF);
     }
 }

@@ -1408,6 +1408,7 @@ impl App {
             let doc = Document::parse(&self.source, Arc::new(Markdown));
             let view = View::new(Vec::new(), style)
                 .with_column(self.reading_max_width(), self.rich_column());
+            view.set_code_collapsible(true);
             self.rich.doc = Some(RichDoc {
                 path,
                 doc,
@@ -1591,8 +1592,9 @@ impl App {
         } else if let Some(sel_bar) = &self.rich.sel_bar {
             surface = iced::widget::stack![surface, selection_toolbar_overlay(sel_bar, pal)].into();
         }
-        // The action bar (Copy + Language) of the code block with the caret.
-        if self.rich.lang.is_none() && rd.link.is_none() {
+        // The action bar (Copy + Language) of the code block with the caret,
+        // unless collapsible code headers are enabled (they already draw Copy + Language).
+        if !rd.view.code_collapsible() && self.rich.lang.is_none() && rd.link.is_none() {
             if let Some((node, bx)) = self.rich_caret_code() {
                 let info = match rd.doc.node(node).map(|n| n.kind()) {
                     Some(Kind::Code { lang, .. }) => lang.as_str(),
@@ -3023,84 +3025,98 @@ impl App {
             rd.show_selection();
         }
         let req = rd.view.apply(action);
-        let task = match req {
-            None => {
-                rd.take_selection();
-                if let Some(dir) = step {
-                    rd.doc.arrive_by_step(dir);
-                } else if click {
-                    // The surface knows whether the box or the gap was hit.
-                    rd.doc.set_code_side(rd.view.caret_inside());
+        let task =
+            match req {
+                None => {
+                    rd.take_selection();
+                    if let Some(dir) = step {
+                        rd.doc.arrive_by_step(dir);
+                    } else if click {
+                        // The surface knows whether the box or the gap was hit.
+                        rd.doc.set_code_side(rd.view.caret_inside());
+                    }
+                    rd.show_code_side();
+                    Task::none()
                 }
-                rd.show_code_side();
-                Task::none()
-            }
-            Some(Request::OpenLink(url)) => {
-                self.rich_settle_now();
-                // A link opens as in the reader (D12); the caret stays out.
-                Task::done(Message::OpenLink(self.resolved_link(&url)))
-            }
-            Some(Request::ToggleTask(key)) => {
-                // One edit (spec 6.1); in the reading state no caret comes.
-                match rd.doc.toggle_task(Some(NodeId(key))) {
-                    Some(change) => self.rich_apply_change(change),
-                    None => Task::none(),
+                Some(Request::OpenLink(url)) => {
+                    self.rich_settle_now();
+                    // A link opens as in the reader (D12); the caret stays out.
+                    Task::done(Message::OpenLink(self.resolved_link(&url)))
                 }
-            }
-            // No links in code: ⌘K does nothing there.
-            Some(Request::EditLink { target, .. }) if target_in_code(&rd.doc, &target) => {
-                Task::none()
-            }
-            Some(Request::EditLink { target, url }) => self.rich_open_link(target, url),
-            Some(Request::Edit { edit, target }) => self.rich_edit(edit, target),
-            Some(Request::ToggleFold(key)) => {
-                let id = rd
-                    .doc
-                    .index_of(NodeId(key))
-                    .map(|i| rd.group_of(i))
-                    .map(|b| rd.entry_start(b))
-                    .and_then(|e| self.ast.get(e))
-                    .map(|(id, _)| *id);
-                if let Some(id) = id {
-                    let task = self.toggle_fold_id(id);
-                    if let Some(rd) = self.rich.doc.as_mut() {
-                        rd.sync_rows(0..0, &self.ast, &self.folded);
-                        if !rd.view.editing() && rd.doc.selection().is_some() {
-                            rd.take_selection();
+                Some(Request::ToggleTask(key)) => {
+                    // One edit (spec 6.1); in the reading state no caret comes.
+                    match rd.doc.toggle_task(Some(NodeId(key))) {
+                        Some(change) => self.rich_apply_change(change),
+                        None => Task::none(),
+                    }
+                }
+                // No links in code: ⌘K does nothing there.
+                Some(Request::EditLink { target, .. }) if target_in_code(&rd.doc, &target) => {
+                    Task::none()
+                }
+                Some(Request::EditLink { target, url }) => self.rich_open_link(target, url),
+                Some(Request::Edit { edit, target }) => self.rich_edit(edit, target),
+                Some(Request::CopyCode(key)) => {
+                    let code = self.rich.doc.as_ref().and_then(|rd| {
+                        match rd.doc.node(NodeId(key))?.kind() {
+                            Kind::Code { text, .. } => Some(text.clone()),
+                            _ => None,
                         }
+                    });
+                    if let Some(source) = code {
+                        return Task::done(Message::CopyBlockSource(source, key as usize));
                     }
-                    return task;
+                    Task::none()
                 }
-                Task::none()
-            }
-            Some(Request::Copy(target)) => {
-                self.rich.copied_fragment = match target {
-                    Target::Block(key) => rd.doc.copy_unit_fragment(NodeId(key)),
-                    Target::Range { start, end } => {
-                        rd.doc.set_selection(Some(Selection {
-                            anchor: pos(start),
-                            head: pos(end),
-                        }));
-                        rd.doc.copy_fragment()
+                Some(Request::OpenCodeLang(key)) => self.rich_open_lang_for(NodeId(key)),
+                Some(Request::ToggleFold(key)) => {
+                    let id = rd
+                        .doc
+                        .index_of(NodeId(key))
+                        .map(|i| rd.group_of(i))
+                        .map(|b| rd.entry_start(b))
+                        .and_then(|e| self.ast.get(e))
+                        .map(|(id, _)| *id);
+                    if let Some(id) = id {
+                        let task = self.toggle_fold_id(id);
+                        if let Some(rd) = self.rich.doc.as_mut() {
+                            rd.sync_rows(0..0, &self.ast, &self.folded);
+                            if !rd.view.editing() && rd.doc.selection().is_some() {
+                                rd.take_selection();
+                            }
+                        }
+                        return task;
                     }
-                    Target::Caret(_) => None,
-                };
-                Task::none()
-            }
-            Some(Request::NewRow { key, after }) => {
-                match rd.doc.insert_paragraph(NodeId(key), after, false) {
-                    Some(change) => self.rich_apply_change(change),
-                    None => Task::none(),
+                    Task::none()
                 }
-            }
-            Some(Request::RightPress(row_key)) => self.rich_open_context_menu(row_key),
-            Some(Request::OpenBlockMenu(key)) => self.rich_open_block_menu(key),
-            Some(Request::Release) => {
-                self.rich.sel_bar_gen = self.rich.sel_bar_gen.wrapping_add(1);
-                self.rich_open_sel_toolbar_now();
-                Task::none()
-            }
-        };
+                Some(Request::Copy(target)) => {
+                    self.rich.copied_fragment = match target {
+                        Target::Block(key) => rd.doc.copy_unit_fragment(NodeId(key)),
+                        Target::Range { start, end } => {
+                            rd.doc.set_selection(Some(Selection {
+                                anchor: pos(start),
+                                head: pos(end),
+                            }));
+                            rd.doc.copy_fragment()
+                        }
+                        Target::Caret(_) => None,
+                    };
+                    Task::none()
+                }
+                Some(Request::NewRow { key, after }) => {
+                    match rd.doc.insert_paragraph(NodeId(key), after, false) {
+                        Some(change) => self.rich_apply_change(change),
+                        None => Task::none(),
+                    }
+                }
+                Some(Request::RightPress(row_key)) => self.rich_open_context_menu(row_key),
+                Some(Request::OpenBlockMenu(key)) => self.rich_open_block_menu(key),
+                Some(Request::Release) => {
+                    self.rich.sel_bar_gen = self.rich.sel_bar_gen.wrapping_add(1);
+                    self.rich_open_sel_toolbar_now();
+                    Task::none()
+                }
+            };
         self.rich_sync_slash_after_action(trigger_slash_row);
         let sel_timer = if kbd_selecting {
             let has_range = self.rich.doc.as_ref().is_some_and(|rd| {
@@ -3623,6 +3639,51 @@ impl App {
         }
     }
 
+    fn rich_open_lang_for(&mut self, node: NodeId) -> Task<Message> {
+        let Some(caret) = self.rich.doc.as_mut().and_then(|rd| {
+            let caret = rd
+                .view
+                .caret()
+                .filter(|c| c.key == node.get())
+                .unwrap_or(TextPos {
+                    key: node.get(),
+                    byte: 0,
+                });
+            rd.view.set_caret(Some(caret));
+            rd.take_selection();
+            Some(caret)
+        }) else {
+            return Task::none();
+        };
+        let Some(anchor) = self
+            .rich
+            .doc
+            .as_ref()
+            .and_then(|rd| rd.view.code_box_on_screen(node.get()))
+        else {
+            return Task::none();
+        };
+        self.rich_dismiss_popups();
+        let info = self
+            .rich
+            .doc
+            .as_ref()
+            .and_then(|rd| match rd.doc.node(node)?.kind() {
+                Kind::Code { lang, .. } => Some(lang.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let selected = lang_item_of(&info).unwrap_or(0);
+        self.rich.lang = Some(LangMenu {
+            node,
+            query: String::new(),
+            selected,
+            anchor,
+            caret,
+        });
+        iced::widget::operation::focus(App::rich_lang_input_id())
+    }
+
     fn rich_open_lang(&mut self) -> Task<Message> {
         let Some((node, anchor)) = self.rich_caret_code() else {
             return Task::none();
@@ -4134,6 +4195,13 @@ impl App {
                 }
             }
         }
+        if let Some(sel) = rd.doc.selection() {
+            if let Some(node) = rd.doc.node(sel.head.node) {
+                if matches!(node.kind(), Kind::Code { .. }) {
+                    rd.view.expand_code(sel.head.node.0);
+                }
+            }
+        }
         rd.sync_rows(touched, &self.ast, &self.folded);
         rd.show_selection();
         rd.unsettled = true;
@@ -4326,6 +4394,18 @@ impl App {
             rd.view
                 .set_highlights(rich_highlights(rd, &self.ast, &self.query, current));
         }
+        let langs: HashMap<RowKey, String> = rd
+            .doc
+            .nodes()
+            .iter()
+            .filter_map(|n| match n.kind() {
+                Kind::Code { lang, .. } => Some((n.id().get(), lang.clone())),
+                _ => None,
+            })
+            .collect();
+        rd.view.set_code_langs(langs);
+        rd.view
+            .set_copied_code(self.copy_flash.map(|(_, key)| key as RowKey));
     }
 
     /// Opens the folds that hide the row of `node`.
@@ -4435,6 +4515,9 @@ impl App {
             spot,
             landing,
         };
+        if !matches!(spot, Spot::Start) {
+            rd.view.expand_code(key);
+        }
         let landing = match landing {
             Landing::Top => HeldAt::Top,
             Landing::Center => HeldAt::Center,

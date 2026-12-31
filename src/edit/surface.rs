@@ -11,7 +11,7 @@ use super::embed;
 use super::input::{self, KeyOutcome};
 use super::rows::{Level, Marker, RowContent, RowKey};
 use super::text_layout::{self, Deco};
-use super::view::{Action, Edit, Pos, TableGrip, TextPos, View};
+use super::view::{Action, CodeHit, Edit, Pos, TableGrip, TextPos, View, CODE_HEADER_H};
 use iced::advanced::graphics::text::{Raw, Renderer as _};
 use iced::advanced::text::Renderer as _;
 use iced::advanced::widget::{tree, Operation, Tree, Widget};
@@ -130,6 +130,7 @@ pub(crate) struct State {
     hover_row: Option<RowKey>,
     hover_handle: Option<RowKey>,
     hover_chevron: Option<RowKey>,
+    hover_code: Option<CodeHit>,
     /// The change whose mark is under the pointer.
     hover_change: Option<usize>,
     hover_link: Option<std::sync::Arc<str>>,
@@ -165,6 +166,7 @@ impl Default for State {
             hover_row: None,
             hover_handle: None,
             hover_chevron: None,
+            hover_code: None,
             hover_change: None,
             hover_link: None,
             hover_task: None,
@@ -402,6 +404,15 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
         {
             if let Some(p) = cursor.position_over(bounds) {
                 let lp = local(p);
+                if let Some(hit) = self.view.0.borrow().code_header_hit(lp) {
+                    match hit {
+                        CodeHit::Toggle(key) => publish(shell, Action::ToggleCode(key)),
+                        CodeHit::Copy(key) => publish(shell, Action::CopyCode(key)),
+                        CodeHit::Lang(key) => publish(shell, Action::OpenCodeLang(key)),
+                    }
+                    shell.capture_event();
+                    return;
+                }
                 let (change, chev, handle, add, add_row) = {
                     let inner = self.view.0.borrow();
                     (
@@ -657,6 +668,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     || state.hover_row.is_some()
                     || state.hover_handle.is_some()
                     || state.hover_chevron.is_some()
+                    || state.hover_code.is_some()
                     || state.hover_change.is_some()
                     || state.hover_task.is_some()
                     || state.hover_add.is_some()
@@ -666,6 +678,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 state.hover_row = None;
                 state.hover_handle = None;
                 state.hover_chevron = None;
+                state.hover_code = None;
                 state.hover_change = None;
                 state.hover_task = None;
                 state.hover_add = None;
@@ -734,6 +747,15 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                 } else if state.dragging {
                     publish(shell, Action::Drag(lp));
                 } else {
+                    let new_code_hit = if bounds.contains(*position) && !on_bar {
+                        self.view.0.borrow().code_header_hit(lp)
+                    } else {
+                        None
+                    };
+                    if state.hover_code != new_code_hit {
+                        state.hover_code = new_code_hit;
+                        shell.request_redraw();
+                    }
                     let (
                         new_row,
                         new_handle,
@@ -1224,6 +1246,26 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                     );
                     if selected {
                         embeds_tinted.push(rect);
+                    }
+                    if inner.code_collapsible {
+                        if let Some(h) = inner.code_header_rect(i) {
+                            let header_rect = h + Vector::new(bounds.x, bounds.y);
+                            let expanded = !inner.is_code_collapsed(i);
+                            let copied = inner.copied_code == Some(row.spec.key);
+                            let lang = inner.code_langs.get(&row.spec.key).map(|s| s.as_str());
+                            draw_code_header(
+                                renderer,
+                                header_rect,
+                                row.spec.key,
+                                row.spec.text_str(),
+                                lang,
+                                expanded,
+                                copied,
+                                state.hover_code,
+                                &st,
+                                clip,
+                            );
+                        }
                     }
                 }
                 let Some(shaped) = row.shaped.as_ref() else {
@@ -1848,14 +1890,11 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
         if p.x >= bounds.x + bounds.width - SCROLLBAR_HIT {
             return mouse::Interaction::default();
         }
-        if state.table_grab.is_some()
-            || self
-                .view
-                .0
-                .borrow()
-                .table_bar_at(Point::new(p.x - bounds.x, p.y - bounds.y))
-                .is_some()
-        {
+        let local_p = Point::new(p.x - bounds.x, p.y - bounds.y);
+        if self.view.0.borrow().code_header_hit(local_p).is_some() {
+            return mouse::Interaction::Pointer;
+        }
+        if state.table_grab.is_some() || self.view.0.borrow().table_bar_at(local_p).is_some() {
             return mouse::Interaction::default();
         }
         if state.hover_chevron.is_some()
@@ -2078,6 +2117,209 @@ fn draw_icon(
         color,
         clip,
     );
+}
+
+fn draw_code_header(
+    renderer: &mut iced::Renderer,
+    header: Rectangle,
+    key: RowKey,
+    text: &str,
+    lang: Option<&str>,
+    expanded: bool,
+    copied: bool,
+    hover_hit: Option<CodeHit>,
+    st: &text_layout::SurfaceStyle,
+    clip: Rectangle,
+) {
+    use iced::advanced::text::{Alignment, LineHeight, Shaping, Text, Wrapping};
+    use iced::advanced::Renderer as _;
+
+    let header_clip = header.intersection(&clip).unwrap_or(header);
+
+    // 1. Draw subtle header background bar
+    renderer.fill_quad(
+        renderer::Quad {
+            bounds: header,
+            border: iced::Border {
+                radius: iced::border::Radius {
+                    top_left: crate::theme::radius::MD,
+                    top_right: crate::theme::radius::MD,
+                    bottom_left: if expanded {
+                        0.0
+                    } else {
+                        crate::theme::radius::MD
+                    },
+                    bottom_right: if expanded {
+                        0.0
+                    } else {
+                        crate::theme::radius::MD
+                    },
+                },
+                ..Default::default()
+            },
+            snap: true,
+            ..renderer::Quad::default()
+        },
+        st.code_bg,
+    );
+
+    // 2. Left side: "</>" badge in monospace + Language + Line count
+    renderer.fill_text(
+        Text {
+            content: "</>".to_string(),
+            bounds: Size::new(26.0, header.height),
+            size: iced::Pixels(12.0),
+            line_height: LineHeight::Absolute(iced::Pixels(header.height)),
+            font: crate::fonts::MONO,
+            align_x: Alignment::Default,
+            align_y: iced::alignment::Vertical::Top,
+            shaping: Shaping::Basic,
+            wrapping: Wrapping::None,
+        },
+        Point::new(header.x + 14.0, header.y),
+        st.muted,
+        header_clip,
+    );
+
+    let lang_name = crate::render::code_lang_label(lang);
+    let lines = crate::render::code_line_count(text);
+    let label = format!(
+        "{lang_name}   ·   {lines} line{}",
+        if lines == 1 { "" } else { "s" }
+    );
+
+    let mut font = iced::Font::with_name("Inter");
+    font.weight = iced::font::Weight::Semibold;
+    renderer.fill_text(
+        Text {
+            content: label,
+            bounds: Size::new((header.width - 130.0).max(40.0), header.height),
+            size: iced::Pixels(12.5),
+            line_height: LineHeight::Absolute(iced::Pixels(header.height)),
+            font,
+            align_x: Alignment::Default,
+            align_y: iced::alignment::Vertical::Top,
+            shaping: Shaping::Auto,
+            wrapping: Wrapping::None,
+        },
+        Point::new(header.x + 44.0, header.y),
+        st.fg,
+        header_clip,
+    );
+
+    // 3. Copy button (with outlined pill and hover fill)
+    let copy_r = super::view::Inner::code_copy_rect(header);
+    let copy_hover = matches!(hover_hit, Some(CodeHit::Copy(k)) if k == key);
+    renderer.fill_quad(
+        renderer::Quad {
+            bounds: copy_r,
+            border: iced::Border {
+                color: if copied {
+                    st.accent
+                } else if copy_hover {
+                    st.pal.border_strong()
+                } else {
+                    st.code_border
+                },
+                width: 1.0,
+                radius: crate::theme::radius::SM.into(),
+            },
+            snap: true,
+            ..renderer::Quad::default()
+        },
+        if copied {
+            Color {
+                a: 0.16,
+                ..st.accent
+            }
+        } else if copy_hover {
+            st.pal.hover()
+        } else {
+            st.code_bg
+        },
+    );
+    let copy_icon = if copied {
+        crate::icon::ic::CHECK
+    } else {
+        crate::icon::ic::COPY
+    };
+    let copy_color = if copied {
+        st.accent
+    } else if copy_hover {
+        st.fg
+    } else {
+        st.muted
+    };
+    renderer.fill_text(
+        Text {
+            content: copy_icon.to_string(),
+            bounds: Size::INFINITE,
+            size: iced::Pixels(13.0),
+            line_height: LineHeight::default(),
+            font: crate::icon::font(),
+            align_x: Alignment::Center,
+            align_y: iced::alignment::Vertical::Center,
+            shaping: Shaping::Advanced,
+            wrapping: Wrapping::None,
+        },
+        Point::new(copy_r.center_x(), copy_r.center_y()),
+        copy_color,
+        header_clip,
+    );
+
+    // 4. Chevron button (with subtle hover fill)
+    let chev_r = super::view::Inner::code_chevron_rect(header);
+    let chev_hover = matches!(hover_hit, Some(CodeHit::Toggle(k)) if k == key);
+    if chev_hover {
+        renderer.fill_quad(
+            renderer::Quad {
+                bounds: chev_r,
+                border: iced::Border {
+                    radius: crate::theme::radius::SM.into(),
+                    ..Default::default()
+                },
+                snap: true,
+                ..renderer::Quad::default()
+            },
+            st.pal.hover(),
+        );
+    }
+    let chev_icon = if expanded {
+        crate::icon::ic::CHEVRON_UP
+    } else {
+        crate::icon::ic::CHEVRON_DOWN
+    };
+    renderer.fill_text(
+        Text {
+            content: chev_icon.to_string(),
+            bounds: Size::INFINITE,
+            size: iced::Pixels(14.0),
+            line_height: LineHeight::default(),
+            font: crate::icon::font(),
+            align_x: Alignment::Center,
+            align_y: iced::alignment::Vertical::Center,
+            shaping: Shaping::Advanced,
+            wrapping: Wrapping::None,
+        },
+        Point::new(chev_r.center_x(), chev_r.center_y()),
+        if chev_hover { st.fg } else { st.muted },
+        header_clip,
+    );
+
+    // 5. If expanded, divider rule under header
+    if expanded {
+        renderer.fill_quad(
+            renderer::Quad {
+                bounds: Rectangle::new(
+                    Point::new(header.x, header.y + header.height),
+                    Size::new(header.width, 1.0),
+                ),
+                snap: true,
+                ..renderer::Quad::default()
+            },
+            st.code_border,
+        );
+    }
 }
 
 fn empty_row_placeholder(spec: &super::rows::RowSpec) -> Option<&'static str> {

@@ -5,6 +5,11 @@ use super::*;
 #[derive(Debug, Clone)]
 pub enum Message {
     Open(PathBuf),
+    /// Create a new empty in-memory document tab (persisted only as scratch
+    /// state until saved to disk).
+    NewFile,
+    /// Result of saving an in-memory scratch file to a real path on disk.
+    SaveScratchPicked(PathBuf, Option<PathBuf>),
     /// File-finder activation. Full Mindmap Mode intercepts this narrow path
     /// so fallback opens retain its async dirty-file safety contract.
     OpenFileFinderPath(PathBuf),
@@ -16,6 +21,8 @@ pub enum Message {
     OpenFileFinder,
     OpenCommandPalette,
     OpenThemePicker,
+    /// Open or close (and revert) the live-preview theme picker.
+    ToggleThemePicker,
     OpenVaultSearch,
     Refresh,
     RevealFileInFinder,
