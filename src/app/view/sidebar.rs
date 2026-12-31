@@ -63,14 +63,29 @@ pub(in crate::app) fn sidebar_view<'a>(app: &'a App, pal: Palette) -> Element<'a
     .padding(2)
     .style(move |_| segment_track(pal));
     let mut controls = irow![tabs].spacing(2).align_y(iced::Alignment::Center);
-    // The toolbar has these two while it always shows; in On hover mode the
-    // sidebar keeps them in sight.
+    // The toolbar has these actions while it always shows; in On hover mode
+    // the sidebar keeps them in sight.
     if app.prefs.toolbar == crate::prefs::ToolbarMode::OnHover {
         controls = controls
+            .push(action_tip(
+                ghost_lu(ic::PLUS, pal).on_press(Message::TreeNewFile(ws.clone())),
+                "New File",
+                None,
+                Position::Bottom,
+                pal,
+            ))
             .push(action_tip(
                 ghost_lu(ic::COMMAND, pal).on_press(Message::OpenCommandPalette),
                 "Command Palette",
                 Some("⌘⇧P"),
+                Position::Bottom,
+                pal,
+            ))
+            .push(action_tip(
+                ghost_lu(if app.is_dark() { ic::MOON } else { ic::SUN }, pal)
+                    .on_press(Message::ToggleThemePicker),
+                "Change Theme",
+                None,
                 Position::Bottom,
                 pal,
             ))

@@ -1,6 +1,7 @@
-//! The top toolbar: sidebar toggle, file name with its dirty dot, the
-//! Read / Edit / Mind Map switch (icons), the Mindmap's parent folder and
-//! panel toggle while it shows, and Save, Find, Command Palette, Settings.
+//! The top toolbar: sidebar toggle, New File, file name with its dirty dot,
+//! the Read / Edit / Mind Map switch (icons), the Mindmap's parent folder and
+//! panel toggle while it shows, and Save, Find, Command Palette, Theme,
+//! Settings.
 //! In the Mindmap the file name grows into "folder › file", and the part not
 //! on screen switches level.
 //! Every action here also has a keyboard shortcut; the toolbar is the pointer
@@ -55,8 +56,8 @@ pub(in crate::app) fn toolbar<'a>(
     let sidebar_visible = !full_mindmap && app.sidebar_open && app.workspace.is_some();
 
     // Left: the sidebar toggle while the sidebar is hidden (its header has
-    // its own Hide button), then Back and Forward through navigation
-    // history, each disabled while it has nowhere to go.
+    // its own Hide button), Back and Forward through navigation history, and
+    // the New File button.
     let mut left = irow![].spacing(2).align_y(iced::Alignment::Center);
     if app.workspace.is_some() && !full_mindmap && !sidebar_visible {
         let show = tool_button(
@@ -92,6 +93,13 @@ pub(in crate::app) fn toolbar<'a>(
             pal,
         ));
     }
+    left = left.push(Space::new().width(4.0)).push(action_tip(
+        text_tool_button(ic::PLUS, "New", Some(Message::NewFile), pal),
+        "New File",
+        Some("⌘N"),
+        Position::Bottom,
+        pal,
+    ));
 
     // Middle: the file name, centered on the window, and while it has
     // unsaved edits a dot after it. A long name is cut where the controls
@@ -133,7 +141,8 @@ pub(in crate::app) fn toolbar<'a>(
     };
 
     // Right: the view switch, the folder Mindmap's parent folder, the
-    // Mindmap's panel toggle, then Save, Find, Command Palette, and Settings.
+    // Mindmap's panel toggle, then Save, Find, Command Palette, Theme, and
+    // Settings.
     let current = match app.view_mode {
         _ if full_mindmap => ToolbarView::Mindmap,
         ViewMode::Rendered => ToolbarView::Read,
@@ -239,7 +248,7 @@ pub(in crate::app) fn toolbar<'a>(
         .push(action_tip(
             tool_button(
                 ic::SAVE,
-                (has_file && app.dirty).then_some(Message::SaveFile),
+                (has_file && (app.dirty || app.is_scratch_open())).then_some(Message::SaveFile),
                 false,
                 pal,
             ),
@@ -264,6 +273,18 @@ pub(in crate::app) fn toolbar<'a>(
             tool_button(ic::COMMAND, Some(Message::OpenCommandPalette), false, pal),
             "Command Palette",
             Some("⌘⇧P"),
+            Position::Bottom,
+            pal,
+        ))
+        .push(action_tip(
+            tool_button(
+                if app.is_dark() { ic::MOON } else { ic::SUN },
+                Some(Message::ToggleThemePicker),
+                app.overlay == Overlay::ThemePicker,
+                pal,
+            ),
+            "Change Theme",
+            None,
             Position::Bottom,
             pal,
         ))
@@ -451,6 +472,43 @@ fn tool_button<'a>(
                 },
                 ..Default::default()
             }),
+    )
+}
+
+/// A compact outlined icon+label toolbar pill button (used for "+ New").
+fn text_tool_button<'a>(
+    code: char,
+    label: &'static str,
+    on_press: Option<Message>,
+    pal: Palette,
+) -> Element<'a, Message> {
+    let enabled = on_press.is_some();
+    let color = if enabled { pal.muted } else { pal.subtle };
+    control(
+        button(
+            irow![
+                icon::glyph(code, 13.0, color),
+                text(label).size(12.5).color(color),
+            ]
+            .spacing(4.0)
+            .align_y(iced::Alignment::Center),
+        )
+        .padding(Padding::from([4, 9]))
+        .on_press_maybe(on_press)
+        .style(move |_, status| button::Style {
+            background: match status {
+                button::Status::Hovered => Some(Background::Color(pal.hover())),
+                button::Status::Pressed => Some(Background::Color(pal.active())),
+                _ => None,
+            },
+            text_color: color,
+            border: Border {
+                color: pal.border(),
+                width: 1.0,
+                radius: theme::radius::PILL.into(),
+            },
+            ..Default::default()
+        }),
     )
 }
 

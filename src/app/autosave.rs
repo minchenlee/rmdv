@@ -10,10 +10,11 @@
 //! - when the window closes or the app quits, synchronously: the close asks
 //!   first only when the write failed.
 //!
-//! The source view of the document saves the same way. Nothing is saved while
-//! a conflict bar waits for a choice (decision 9), or for a file the surface
-//! does not edit (`.tex`, data files, [`ViewOnly`]). Every save writes through a
-//! temporary file and a rename ([`crate::doc_save`]).
+//! The source view of the document saves the same way. Nothing is saved to
+//! user disk for an in-memory scratch tab (it syncs to app-data scratch
+//! storage instead), while a conflict bar waits for a choice (decision 9),
+//! or for a file the surface does not edit (`.tex`, data files, [`ViewOnly`]).
+//! Every save writes through a temporary file and a rename ([`crate::doc_save`]).
 
 use super::conflict::ExternalConflict;
 use super::*;
@@ -25,9 +26,11 @@ pub(crate) const AUTOSAVE_DELAY: Duration = Duration::from_millis(1000);
 impl App {
     /// Whether the document may be saved without asking: the WYSIWYG
     /// document of the open file has unsaved edits, in it or in its source
-    /// view, and no external change waits for the user's choice.
+    /// view, it is backed by a real file on disk, and no external change
+    /// waits for the user's choice.
     pub(super) fn rich_autosave_ready(&self) -> bool {
         self.dirty
+            && !self.is_scratch_open()
             && self.external_conflict.is_none()
             && !self.window_closing
             && self.rich.doc.as_ref().is_some_and(|rd| {
@@ -54,9 +57,18 @@ impl App {
     }
 
     /// Saves now, in the background, if [`Self::rich_autosave_ready`]
-    /// (the timer and focus loss). Not while a diagram, math or HTML source
-    /// editor is open: its close commits the draft and starts the timer.
+    /// (the timer and focus loss). For an in-memory scratch tab, syncs its
+    /// contents into app-data scratch storage without touching user disk.
     pub(super) fn rich_autosave_now(&mut self) -> Task<Message> {
+        if self.is_scratch_open() {
+            if self.rich.src.is_some() {
+                return Task::none();
+            }
+            self.rich_settle_now();
+            self.sync_active_scratch();
+            self.rich.autosave_gen = self.rich.autosave_gen.wrapping_add(1);
+            return Task::none();
+        }
         // An edit still in the settle debounce is part of the document.
         self.rich_settle_now();
         if !self.rich_autosave_ready() || self.rich.src.is_some() || self.rich_disk_moved() {
@@ -147,13 +159,18 @@ impl App {
 
     /// For a guard before the document goes away: saves first when
     /// autosave may. True while edits stay unsaved (a conflict bar,
-    /// a failed write), so the guard blocks as before.
+    /// a failed write), so the guard blocks as before. Scratch tabs sync
+    /// to memory/app-data and never block navigation or closing.
     pub(super) fn dirty_after_autosave(&mut self) -> bool {
         // An open source editor's draft goes into the document first
         // (restart, install update, Quick Slots); a draft the document
         // will not take keeps the guard shut.
         if self.rich_resolve_src(true).is_err() {
             return true;
+        }
+        if self.is_scratch_open() {
+            self.sync_active_scratch();
+            return false;
         }
         if self.dirty {
             let _ = self.rich_autosave_blocking();

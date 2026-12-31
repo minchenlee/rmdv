@@ -274,7 +274,7 @@ impl App {
         let Some(rd) = self.rich.doc.as_ref() else {
             return Err(Task::none());
         };
-        if rd.path.file_name().is_none() {
+        if crate::app::is_scratch_path(&rd.path) || rd.path.file_name().is_none() {
             return Err(self.show_toast("Save the document before you add a file.".into()));
         }
         let before = match &target {

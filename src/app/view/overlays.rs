@@ -1,4 +1,4 @@
-//! Modal overlays: folder picker, file finder, command palette, themes, and the shortcuts sheet.
+//! Modal overlays: folder picker, file finder, command palette, live theme popover, and the shortcuts sheet.
 
 use super::*;
 use crate::app::reading::JumpRow;
@@ -277,6 +277,7 @@ pub(in crate::app) fn shortcut_sheet_groups() -> Vec<(&'static str, Vec<SheetRow
         (
             "File",
             vec![
+                sheet_action("⌘N", "New File", Message::NewFile),
                 sheet_action("⌘O", "Open Folder", Message::OpenFolderPicker),
                 sheet_action("⌘R", "Refresh File / Folder", Message::Refresh),
                 sheet_action(
@@ -401,7 +402,7 @@ pub(in crate::app) fn shortcuts_overlay<'a>(pal: Palette) -> Element<'a, Message
     for col_groups in columns {
         let mut col = Column::new().width(Length::Fill);
         for (gi, (title, rows)) in col_groups.into_iter().enumerate() {
-            let top = if gi == 0 { 0.0 } else { 16.0 };
+            let top = if gi == 0 { 0.0 } else { 12.0 };
             col = col.push(
                 container(text(title).size(12).color(pal.muted).font(semibold())).padding(
                     Padding {
@@ -428,7 +429,7 @@ pub(in crate::app) fn shortcuts_overlay<'a>(pal: Palette) -> Element<'a, Message
         pal,
     ))
     .id(SHORTCUTS_CLOSE_ID);
-    let body = scrollable(container(cols).padding(Padding::from([32, 32])))
+    let body = scrollable(container(cols).padding(Padding::from([20, 32])))
         .direction(scrollable::Direction::Vertical(
             scrollable::Scrollbar::new()
                 .width(6)
@@ -831,6 +832,9 @@ pub(in crate::app) fn jump_overlay<'a>(
     overlay_frame(column![input, divider, body].into(), pal, 600.0, 428.0)
 }
 
+/// Top-right live-preview theme popover anchored under the toolbar button.
+/// Uses a transparent dismiss backdrop so the open document stays sharp and
+/// un-dimmed while hovering or stepping through themes.
 pub(in crate::app) fn theme_overlay<'a>(
     query: &'a str,
     themes: Vec<ThemeEntry>,
@@ -838,13 +842,37 @@ pub(in crate::app) fn theme_overlay<'a>(
     current: theme::ThemeId,
     pal: Palette,
 ) -> Element<'a, Message> {
-    let input = container(
-        text_input("Pick theme…", query)
+    let count = themes.len();
+    let header = container(
+        irow![
+            text("Themes").size(13).font(semibold()).color(pal.fg),
+            text(format!("{count}")).size(11.5).color(pal.subtle),
+            Space::new().width(Length::Fill),
+            action_tip(
+                ghost_lu(ic::X, pal).on_press(Message::CloseOverlay),
+                "Close",
+                Some("Esc"),
+                iced::widget::tooltip::Position::Left,
+                pal,
+            ),
+        ]
+        .spacing(6)
+        .align_y(iced::Alignment::Center),
+    )
+    .padding(Padding {
+        top: 6.0,
+        right: 6.0,
+        bottom: 2.0,
+        left: 12.0,
+    });
+
+    let input = overlay_query_row(
+        text_input("Filter themes…", query)
             .id(App::overlay_input_id())
             .on_input(Message::OverlayQueryChanged)
             .on_submit(Message::OverlayConfirm)
-            .padding(Padding::from([13, 10]))
-            .size(15)
+            .padding(Padding::from([8, 8]))
+            .size(13)
             .style(move |_, _| iced::widget::text_input::Style {
                 background: Color::TRANSPARENT.into(),
                 border: Border::default(),
@@ -853,64 +881,78 @@ pub(in crate::app) fn theme_overlay<'a>(
                 value: pal.fg,
                 selection: pal.selection,
             }),
+        query,
+        pal,
     );
 
-    let mut list = Column::new().spacing(0).padding(Padding::from([6, 8]));
-    for (i, t) in themes.into_iter().enumerate() {
-        let is_sel = i == selected;
-        let is_current = t.matches_current(&current);
-        let swatch_pal = t.palette();
-        let swatch = container(
+    let swatch_box = |fill: Color, border: Color| -> Element<'a, Message> {
+        container(
             Space::new()
-                .width(Length::Fixed(14.0))
-                .height(Length::Fixed(14.0)),
+                .width(Length::Fixed(10.0))
+                .height(Length::Fixed(10.0)),
         )
         .style(move |_| container::Style {
-            background: Some(swatch_pal.accent.into()),
+            background: Some(fill.into()),
             border: Border {
-                color: swatch_pal.border(),
+                color: border,
                 width: 1.0,
                 radius: theme::radius::XS.into(),
             },
             ..Default::default()
-        });
-        let bg_swatch = container(
-            Space::new()
-                .width(Length::Fixed(14.0))
-                .height(Length::Fixed(14.0)),
-        )
-        .style(move |_| container::Style {
-            background: Some(swatch_pal.bg.into()),
-            border: Border {
-                color: swatch_pal.border(),
-                width: 1.0,
-                radius: theme::radius::XS.into(),
-            },
-            ..Default::default()
-        });
-        let label = t.label().to_string();
-        let marker: Element<'a, Message> = if is_current {
-            icon::glyph(ic::CHECK, 12.0, pal.accent).into()
-        } else {
-            Space::new().width(12.0).into()
-        };
-        let row = button(
-            irow![
-                marker,
-                Space::new().width(4),
-                bg_swatch,
-                Space::new().width(2),
-                swatch,
-                Space::new().width(8),
-                text(label).size(13).color(pal.fg),
-            ]
-            .align_y(iced::Alignment::Center),
-        )
-        .padding(Padding::from([7, 12]))
-        .width(Length::Fill)
-        .style(list_row_style(is_sel, pal))
-        .on_press(Message::OverlayPick(i));
-        list = list.push(hover_row(row, is_sel, Message::OverlayHover(i)));
+        })
+        .into()
+    };
+
+    let mut list = Column::new().spacing(0).padding(Padding::from([4, 6]));
+    if themes.is_empty() {
+        list = list
+            .push(container(text("No matching themes").color(pal.subtle).size(12.5)).padding(12));
+    } else {
+        for (i, t) in themes.into_iter().enumerate() {
+            let is_sel = i == selected;
+            let is_current = t.matches_current(&current);
+            let swatch_pal = t.palette();
+            let sw_border = swatch_pal.border_strong();
+            let mode_tag = if swatch_pal.is_dark() {
+                "Dark"
+            } else {
+                "Light"
+            };
+            let label = t.label().to_string();
+            let marker: Element<'a, Message> = if is_current {
+                icon::glyph(ic::CHECK, 12.0, pal.accent).into()
+            } else {
+                Space::new().width(12.0).into()
+            };
+            let row = button(
+                irow![
+                    marker,
+                    Space::new().width(6),
+                    swatch_box(swatch_pal.bg, sw_border),
+                    Space::new().width(2),
+                    swatch_box(swatch_pal.fg, sw_border),
+                    Space::new().width(2),
+                    swatch_box(swatch_pal.accent, sw_border),
+                    Space::new().width(8),
+                    container(
+                        text(label)
+                            .size(12.5)
+                            .color(pal.fg)
+                            .wrapping(iced::widget::text::Wrapping::None),
+                    )
+                    .width(Length::Fill)
+                    .clip(true),
+                    text(mode_tag).size(10.5).color(pal.subtle),
+                ]
+                .align_y(iced::Alignment::Center),
+            )
+            .padding(Padding::from([6, 8]))
+            .width(Length::Fill)
+            .height(Length::Fixed(JUMP_ROW_H))
+            .style(list_row_style(is_sel, pal))
+            .on_press(Message::OverlayPick(i));
+            list = list.push(hover_row(row, is_sel, Message::OverlayHover(i)));
+        }
     }
 
     let body = scrollable(list)
@@ -920,14 +962,64 @@ pub(in crate::app) fn theme_overlay<'a>(
         .direction(slim_scroll_direction())
         .style(move |_, status| sleek_scrollable_style(status, pal, true));
 
-    let divider = container(Space::new().height(1.0))
-        .width(Length::Fill)
+    let divider = || -> Element<'a, Message> {
+        container(Space::new().height(1.0))
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(pal.rule.into()),
+                ..Default::default()
+            })
+            .into()
+    };
+
+    let footer = container(
+        text("Hover / ↑↓ preview · ↵ apply · Esc revert")
+            .size(11.0)
+            .color(pal.subtle),
+    )
+    .padding(Padding::from([7, 12]))
+    .width(Length::Fill)
+    .align_x(iced::alignment::Horizontal::Center);
+
+    let content = stack![
+        column![header, divider(), input, divider(), body, divider(), footer],
+        list_pointer_tracker(),
+    ];
+
+    let panel = container(content)
+        .width(Length::Fixed(290.0))
+        .max_height(520.0)
+        .height(Length::Fill)
+        .clip(true)
         .style(move |_| container::Style {
-            background: Some(pal.rule.into()),
+            background: Some(pal.popover().into()),
+            border: Border {
+                color: pal.border_strong(),
+                width: 1.0,
+                radius: theme::radius::MD.into(),
+            },
+            shadow: theme::shadow::DIALOG,
             ..Default::default()
         });
 
-    overlay_frame(column![input, divider, body].into(), pal, 480.0, 428.0)
+    let backdrop = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+        .interaction(iced::mouse::Interaction::Idle)
+        .on_scroll(|_| Message::Noop)
+        .on_press(Message::CloseOverlay);
+
+    let anchored = container(iced::widget::opaque(panel))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(Padding {
+            top: TOOLBAR_H + 8.0,
+            right: 12.0,
+            bottom: 16.0,
+            left: 16.0,
+        })
+        .align_x(iced::alignment::Horizontal::Right)
+        .align_y(iced::alignment::Vertical::Top);
+
+    stack![backdrop, anchored].into()
 }
 
 pub(in crate::app) fn picker_hint_footer<'a>(pal: Palette) -> Element<'a, Message> {

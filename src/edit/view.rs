@@ -25,6 +25,9 @@ pub(crate) const HANDLE_H: f32 = 20.0;
 pub(crate) const HANDLE_GAP: f32 = 4.0;
 /// Heading fold chevron hit square matching `crate::render::FOLD_CHEVRON_HIT`.
 pub(crate) const FOLD_CHEVRON_HIT: f32 = 24.0;
+/// Collapsible code block header height and gap below the header divider.
+pub(crate) const CODE_HEADER_H: f32 = 34.0;
+pub(crate) const CODE_HEADER_BODY_GAP: f32 = 10.0;
 /// A table's add-column bar: its width and its gap to the table's right edge.
 pub(crate) const TABLE_ADD_W: f32 = 16.0;
 pub(crate) const TABLE_ADD_GAP: f32 = 6.0;
@@ -41,6 +44,14 @@ const TABLE_REVEAL: f32 = 16.0;
 pub(crate) const TABLE_BAR_W: f32 = 6.0;
 const TABLE_BAR_MARGIN: f32 = 2.0;
 const TABLE_BAR_HIT: f32 = 10.0;
+
+/// What part of a collapsible code block header the pointer is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CodeHit {
+    Toggle(RowKey),
+    Copy(RowKey),
+    Lang(RowKey),
+}
 
 /// A row or column grip of a table (Min, 2026-12-05): a click opens that
 /// row's or column's menu. The header row has none: a table needs it.
@@ -185,6 +196,10 @@ pub enum Request {
     OpenBlockMenu(RowKey),
     /// Heading fold chevron clicked.
     ToggleFold(RowKey),
+    /// Copy button in a code block header clicked.
+    CopyCode(RowKey),
+    /// Language badge in an expanded code block header clicked.
+    OpenCodeLang(RowKey),
     /// The caret leaves the document's text past the embedded rows at its
     /// end (`after`) or its start: it needs a row there. The key is the
     /// last or the first row.
@@ -266,6 +281,12 @@ pub enum Action {
     },
     /// Heading fold chevron clicked.
     ToggleFold(RowKey),
+    /// Collapsible code block header clicked.
+    ToggleCode(RowKey),
+    /// Copy button in a code block header clicked.
+    CopyCode(RowKey),
+    /// Language badge in an expanded code block header clicked.
+    OpenCodeLang(RowKey),
     /// The mark of this change clicked: the owner shows what was there
     /// before. The view does nothing.
     Change(usize),
@@ -387,6 +408,14 @@ pub(crate) struct Inner {
     pub(super) changes: super::changes::Changes,
     /// Visible heading rows currently folded (to paint their chevron in rest state).
     pub folded_rows: HashSet<RowKey>,
+    /// When true, code blocks draw a header bar and start collapsed by default.
+    pub code_collapsible: bool,
+    /// Code rows currently expanded.
+    pub expanded_code: HashSet<RowKey>,
+    /// Fence language string per code row key.
+    pub code_langs: HashMap<RowKey, String>,
+    /// Code row whose copy button just succeeded and shows a check.
+    pub copied_code: Option<RowKey>,
     /// Bumped whenever the caret or the selection changes; the widget
     /// restarts the caret blink on a change.
     pub epoch: u64,
@@ -489,6 +518,10 @@ impl Inner {
             highlights: HashMap::new(),
             changes: Default::default(),
             folded_rows: HashSet::new(),
+            code_collapsible: false,
+            expanded_code: HashSet::new(),
+            code_langs: HashMap::new(),
+            copied_code: None,
             epoch: 0,
             hold: None,
         };
@@ -519,6 +552,35 @@ impl Inner {
 
     pub fn find(&self, key: RowKey) -> Option<usize> {
         self.index.get(&key).copied()
+    }
+
+    pub fn is_code_collapsed(&self, i: usize) -> bool {
+        self.code_collapsible
+            && self
+                .rows
+                .get(i)
+                .is_some_and(|r| r.spec.is_code() && !self.expanded_code.contains(&r.spec.key))
+    }
+
+    pub fn code_pad_top(&self, i: usize) -> f32 {
+        if !self.rows[i].spec.is_code() {
+            return 0.0;
+        }
+        if self.is_code_collapsed(i) {
+            0.0
+        } else if self.code_collapsible {
+            CODE_HEADER_H + CODE_HEADER_BODY_GAP
+        } else {
+            text_layout::CODE_PAD_Y
+        }
+    }
+
+    pub fn code_pad_bottom(&self, i: usize) -> f32 {
+        if !self.rows[i].spec.is_code() || self.is_code_collapsed(i) {
+            0.0
+        } else {
+            text_layout::CODE_PAD_Y
+        }
     }
 
     /// Horizontal step added by `rows[i].spec.levels[depth]`.
@@ -701,8 +763,19 @@ impl Inner {
                     end += 1;
                 }
                 let (a, b) = (&self.rows[start], &self.rows[end]);
-                let top = a.top - text_layout::quote_ends(&a.spec, depth);
-                let bottom = b.top + b.height + text_layout::quote_ends(&b.spec, depth);
+                let top_extra = if self.code_collapsible && a.spec.is_code() {
+                    self.code_pad_top(start) - text_layout::CODE_PAD_Y
+                } else {
+                    0.0
+                };
+                let bottom_extra = if self.code_collapsible && b.spec.is_code() {
+                    self.code_pad_bottom(end) - text_layout::CODE_PAD_Y
+                } else {
+                    0.0
+                };
+                let top = a.top - (text_layout::quote_ends(&a.spec, depth) + top_extra);
+                let bottom =
+                    b.top + b.height + (text_layout::quote_ends(&b.spec, depth) + bottom_extra);
                 let right = text_layout::inset_right(&row.spec.levels[..depth]);
                 let width = self.column_x + self.column_w - right - left;
                 out.push((
@@ -717,16 +790,106 @@ impl Inner {
     /// The reader's code box around code row `i`, in document coordinates.
     pub fn code_box(&self, i: usize) -> Option<Rectangle> {
         let row = self.rows.get(i).filter(|r| r.spec.is_code())?;
+        if self.is_code_collapsed(i) {
+            return Some(Rectangle::new(
+                Point::new(self.row_x(i) - text_layout::CODE_PAD_X, row.top),
+                Size::new(
+                    self.row_width(i) + text_layout::CODE_PAD_X + text_layout::CODE_PAD_RIGHT,
+                    CODE_HEADER_H,
+                ),
+            ));
+        }
+        let top_pad = self.code_pad_top(i);
+        let bottom_pad = self.code_pad_bottom(i);
         Some(Rectangle::new(
-            Point::new(
-                self.row_x(i) - text_layout::CODE_PAD_X,
-                row.top - text_layout::CODE_PAD_Y,
-            ),
+            Point::new(self.row_x(i) - text_layout::CODE_PAD_X, row.top - top_pad),
             Size::new(
                 self.row_width(i) + text_layout::CODE_PAD_X + text_layout::CODE_PAD_RIGHT,
-                row.height + 2.0 * text_layout::CODE_PAD_Y,
+                row.height + top_pad + bottom_pad,
             ),
         ))
+    }
+
+    /// Collapsible code header rectangle for row `i`, in widget coordinates.
+    pub fn code_header_rect(&self, i: usize) -> Option<Rectangle> {
+        if !self.code_collapsible {
+            return None;
+        }
+        let b = self.code_box(i)?;
+        Some(Rectangle::new(
+            Point::new(b.x, b.y - self.scroll),
+            Size::new(b.width, CODE_HEADER_H),
+        ))
+    }
+
+    pub fn code_chevron_rect(header: Rectangle) -> Rectangle {
+        Rectangle::new(
+            Point::new(header.x + header.width - 34.0, header.y + 4.0),
+            Size::new(26.0, 26.0),
+        )
+    }
+
+    pub fn code_copy_rect(header: Rectangle) -> Rectangle {
+        Rectangle::new(
+            Point::new(header.x + header.width - 34.0 - 32.0, header.y + 4.0),
+            Size::new(28.0, 26.0),
+        )
+    }
+    pub fn code_lang_rect(&self, i: usize, header: Rectangle) -> Option<Rectangle> {
+        if self.is_code_collapsed(i) {
+            return None;
+        }
+        let key = self.rows.get(i)?.spec.key;
+        let label = crate::render::code_lang_label(self.code_langs.get(&key).map(String::as_str));
+        let w = (label.chars().count() as f32 * 7.2 + 16.0).max(40.0);
+        Some(Rectangle::new(
+            Point::new(header.x + 38.0, header.y + 5.0),
+            Size::new(w, 24.0),
+        ))
+    }
+
+    /// Hit-tests collapsible code block headers in widget-local coordinates.
+    pub(crate) fn code_header_hit(&self, p: Point) -> Option<CodeHit> {
+        if !self.code_collapsible {
+            return None;
+        }
+        let doc_y = p.y + self.scroll;
+        let start = self
+            .rows
+            .partition_point(|r| r.top + r.height + CODE_HEADER_H < doc_y);
+        for (i, row) in self.rows.iter().enumerate().skip(start) {
+            if row.top - (CODE_HEADER_H + CODE_HEADER_BODY_GAP + 4.0) > doc_y {
+                break;
+            }
+            let Some(h) = self.code_header_rect(i) else {
+                continue;
+            };
+            if !h.contains(p) {
+                continue;
+            }
+            let key = row.spec.key;
+            let copy_r = Self::code_copy_rect(h);
+            let copy_hit = Rectangle::new(
+                Point::new(copy_r.x - 4.0, h.y),
+                Size::new(copy_r.width + 6.0, h.height),
+            );
+            if copy_hit.contains(p) {
+                return Some(CodeHit::Copy(key));
+            }
+            let chev_r = Self::code_chevron_rect(h);
+            let chev_hit = Rectangle::new(
+                Point::new(chev_r.x - 2.0, h.y),
+                Size::new(chev_r.width + 8.0, h.height),
+            );
+            if chev_hit.contains(p) {
+                return Some(CodeHit::Toggle(key));
+            }
+            if self.code_lang_rect(i, h).is_some_and(|r| r.contains(p)) {
+                return Some(CodeHit::Lang(key));
+            }
+            return Some(CodeHit::Toggle(key));
+        }
+        None
     }
 
     pub fn is_heading_row(&self, i: usize) -> bool {
@@ -747,7 +910,12 @@ impl Inner {
             .as_ref()
             .map(|s| s.line_height)
             .unwrap_or_else(|| row.height.min(HANDLE_H));
-        let y = row.top - self.scroll + (line_h - HANDLE_H) * 0.5;
+        let y = if self.code_collapsible && row.spec.is_code() {
+            let b = self.code_box(i)?;
+            b.y - self.scroll + (CODE_HEADER_H - HANDLE_H) * 0.5
+        } else {
+            row.top - self.scroll + (line_h - HANDLE_H) * 0.5
+        };
         Some(Rectangle::new(
             Point::new(self.column_x - HANDLE_GAP - HANDLE_W, y),
             Size::new(HANDLE_W, HANDLE_H),
@@ -1036,7 +1204,7 @@ impl Inner {
             .rows
             .partition_point(|r| r.top + r.height + HANDLE_H < doc_y);
         for (i, row) in self.rows.iter().enumerate().skip(start) {
-            if row.top - HANDLE_H > doc_y {
+            if row.top - (CODE_HEADER_H + CODE_HEADER_BODY_GAP + HANDLE_H) > doc_y {
                 break;
             }
             if self.handle_rect(i).is_some_and(|r| r.contains(p)) {
@@ -1200,7 +1368,7 @@ impl Inner {
             if row_bot < band_top || row_top > band_bot {
                 continue;
             }
-            if !self.is_text(i) {
+            if !self.is_editable_text(i) {
                 let r = Rectangle::new(
                     Point::new(self.row_x(i), row_top - self.scroll),
                     Size::new(self.row_width(i), self.rows[i].height),
@@ -1279,7 +1447,10 @@ impl Inner {
     }
 
     fn shape(&mut self, fs: &mut ct::FontSystem, i: usize) {
-        if !self.rows[i].spec.is_text() || self.rows[i].shaped.is_some() {
+        if !self.rows[i].spec.is_text()
+            || self.is_code_collapsed(i)
+            || self.rows[i].shaped.is_some()
+        {
             return;
         }
         let width = self.row_width(i);
@@ -1414,26 +1585,43 @@ impl Inner {
     fn place_rows(&mut self, fs: &mut ct::FontSystem) {
         let mut y = self.padding.top;
         for i in 0..self.rows.len() {
-            let (gap_base, heading_space) = text_layout::gap_above_parts(
+            let (mut gap_base, heading_space) = text_layout::gap_above_parts(
                 i.checked_sub(1).map(|p| &self.rows[p].spec),
                 &self.rows[i].spec,
                 &self.style.typ,
             );
+            if self.code_collapsible {
+                if let Some(prev) = i.checked_sub(1) {
+                    if self.rows[prev].spec.is_code() {
+                        gap_base += self.code_pad_bottom(prev) - text_layout::CODE_PAD_Y;
+                    }
+                }
+                if self.rows[i].spec.is_code() {
+                    gap_base += self.code_pad_top(i) - text_layout::CODE_PAD_Y;
+                }
+            }
             y += gap_base;
             let row_top = y + heading_space;
-            if self.rows[i].height == 0.0 {
-                self.rows[i].height = estimate(&self.rows[i].spec, self.row_width(i), &self.style);
-            }
-            let before = self.rows[i].height;
-            let band = self.view_range();
-            if self.rows[i].shaped.is_none()
-                && self.rows[i].spec.is_text()
-                && row_top < band.end
-                && row_top + before > band.start
-            {
-                self.shape(fs, i);
-                if row_top + before <= self.scroll {
-                    self.scroll += self.rows[i].height - before;
+            if self.is_code_collapsed(i) {
+                self.rows[i].shaped = None;
+                self.rows[i].height = CODE_HEADER_H;
+                self.rows[i].measured = true;
+            } else {
+                if self.rows[i].height == 0.0 {
+                    self.rows[i].height =
+                        estimate(&self.rows[i].spec, self.row_width(i), &self.style);
+                }
+                let before = self.rows[i].height;
+                let band = self.view_range();
+                if self.rows[i].shaped.is_none()
+                    && self.rows[i].spec.is_text()
+                    && row_top < band.end
+                    && row_top + before > band.start
+                {
+                    self.shape(fs, i);
+                    if row_top + before <= self.scroll {
+                        self.scroll += self.rows[i].height - before;
+                    }
                 }
             }
             let row = &mut self.rows[i];
@@ -1441,10 +1629,17 @@ impl Inner {
             row.top = row_top;
             y += heading_space + row.height;
         }
-        let below = self
+        let mut below = self
             .rows
             .last()
             .map_or(0.0, |r| text_layout::gap_below(&r.spec));
+        if self.code_collapsible {
+            if let Some(last) = self.rows.len().checked_sub(1) {
+                if self.rows[last].spec.is_code() {
+                    below += self.code_pad_bottom(last) - text_layout::CODE_PAD_Y;
+                }
+            }
+        }
         self.total = y + below + self.padding.bottom;
         self.clamp_scroll();
     }
@@ -1745,12 +1940,16 @@ impl Inner {
         self.rows[i].spec.is_text()
     }
 
+    fn is_editable_text(&self, i: usize) -> bool {
+        self.is_text(i) && !self.is_code_collapsed(i)
+    }
+
     fn prev_text(&self, i: usize) -> Option<usize> {
-        (0..i).rev().find(|&j| self.is_text(j))
+        (0..i).rev().find(|&j| self.is_editable_text(j))
     }
 
     fn next_text(&self, i: usize) -> Option<usize> {
-        (i + 1..self.rows.len()).find(|&j| self.is_text(j))
+        (i + 1..self.rows.len()).find(|&j| self.is_editable_text(j))
     }
 
     fn len(&self, i: usize) -> usize {
@@ -1765,12 +1964,12 @@ impl Inner {
             let from = self.rows[i].hscroll;
             local.x = local.x.clamp(from, from + self.row_width(i) - 1.0);
         }
-        if self.is_text(i) {
+        if self.is_editable_text(i) {
             let (byte, aff) = self.hit(fs, i, local.x, local.y);
             return Some((Pos { row: i, byte }, aff));
         }
-        // On an embedded row: the end of the text row above, else the start
-        // of the one below.
+        // On an embedded or collapsed code row: the end of the text row above,
+        // else the start of the one below.
         if local.y < self.rows[i].height / 2.0 {
             if let Some(p) = self.prev_text(i) {
                 return Some((
@@ -1874,7 +2073,7 @@ impl Inner {
         } else {
             (0, self.prev_text(from))
         };
-        (text.is_none() && !self.is_text(end)).then(|| Request::NewRow {
+        (text.is_none() && !self.is_editable_text(end)).then(|| Request::NewRow {
             key: self.rows[end].spec.key,
             after,
         })
@@ -1938,7 +2137,9 @@ impl Inner {
                     .unwrap_or((from, from_aff))
             }
             Motion::DocStart => {
-                let first = (0..self.rows.len()).find(|&j| self.is_text(j)).unwrap_or(i);
+                let first = (0..self.rows.len())
+                    .find(|&j| self.is_editable_text(j))
+                    .unwrap_or(i);
                 (
                     Pos {
                         row: first,
@@ -2205,7 +2406,7 @@ impl Inner {
     /// Link URL under widget-local point `p`, if the pointer sits over a link glyph.
     pub fn link_under(&self, p: Point) -> Option<Arc<str>> {
         let (i, local) = self.locate(p)?;
-        if !self.is_text(i) || local.y < 0.0 || local.y >= self.rows[i].height {
+        if !self.is_editable_text(i) || local.y < 0.0 || local.y >= self.rows[i].height {
             return None;
         }
         self.link_at(i, local)
@@ -2214,7 +2415,7 @@ impl Inner {
     /// Row key whose task checkbox is under widget-local point `p`, if any.
     pub fn task_box_under(&self, p: Point) -> Option<RowKey> {
         let (i, local) = self.locate(p)?;
-        if !self.is_text(i) {
+        if !self.is_editable_text(i) {
             return None;
         }
         self.on_task_box(i, local).then(|| self.rows[i].spec.key)
@@ -2235,6 +2436,28 @@ impl Inner {
         self.set_caret_pos(Some(pos), anchor);
         self.caret_aff = aff;
         self.caret_inside = inside;
+    }
+
+    fn toggle_code(&mut self, key: RowKey) {
+        let Some(i) = self.find(key) else {
+            return;
+        };
+        if !self.rows[i].spec.is_code() {
+            return;
+        }
+        if !self.expanded_code.remove(&key) {
+            self.expanded_code.insert(key);
+            self.rows[i].shaped = None;
+            self.rows[i].height = 0.0;
+            self.rows[i].measured = false;
+        } else {
+            self.rows[i].shaped = None;
+            self.rows[i].height = CODE_HEADER_H;
+            self.rows[i].measured = true;
+            if self.caret.is_some_and(|c| c.row == i) || self.block == Some(i) {
+                self.set_caret_pos(None, None);
+            }
+        }
     }
 
     fn apply(&mut self, fs: &mut ct::FontSystem, action: Action) -> Option<Request> {
@@ -2352,7 +2575,7 @@ impl Inner {
                 None
             }
             Action::SelectAll => {
-                let first = (0..self.rows.len()).find(|&j| self.is_text(j));
+                let first = (0..self.rows.len()).find(|&j| self.is_editable_text(j));
                 let last = self.prev_text(self.rows.len());
                 if let (Some(f), Some(l)) = (first, last) {
                     self.set_caret_pos(
@@ -2437,6 +2660,19 @@ impl Inner {
                 follow = false;
                 Some(Request::ToggleFold(key))
             }
+            Action::ToggleCode(key) => {
+                follow = false;
+                self.toggle_code(key);
+                None
+            }
+            Action::CopyCode(key) => {
+                follow = false;
+                Some(Request::CopyCode(key))
+            }
+            Action::OpenCodeLang(key) => {
+                follow = false;
+                Some(Request::OpenCodeLang(key))
+            }
             Action::TableAddColumn(_)
             | Action::TableAddRow(_)
             | Action::TableGrip { .. }
@@ -2466,17 +2702,17 @@ impl Inner {
         let (i, local) = self.locate(at)?;
         self.origin = None;
         self.granularity = Granularity::Char;
-        if !self.is_text(i) && i + 1 == self.rows.len() && local.y > self.rows[i].height {
+        if !self.is_editable_text(i) && i + 1 == self.rows.len() && local.y > self.rows[i].height {
             // Below the last block, where a click after text goes to its end.
             return Some(Request::NewRow {
                 key: self.rows[i].spec.key,
                 after: true,
             });
         }
-        if !self.is_text(i) && local.y >= 0.0 {
-            // A press on an embedded row the child did not take selects it,
-            // but only in the editing state: in the reading state there is
-            // no caret, so nothing may become editable (spec 6.1).
+        if !self.is_editable_text(i) && local.y >= 0.0 {
+            // A press on an embedded or collapsed row the child did not take
+            // selects it, but only in the editing state: in the reading state
+            // there is no caret, so nothing may become editable (spec 6.1).
             if self.caret.is_some() || self.block.is_some() {
                 self.set_caret_pos(None, None);
                 self.block = Some(i);
@@ -2672,7 +2908,7 @@ impl Inner {
     /// `p` if it is in a text row, else the nearest text position in
     /// direction `forward` (the selection never collapses onto an embed).
     fn text_edge(&self, p: Pos, forward: bool) -> Pos {
-        if self.is_text(p.row) {
+        if self.is_editable_text(p.row) {
             return p;
         }
         let next = self.next_text(p.row).map(|n| Pos { row: n, byte: 0 });
@@ -2697,7 +2933,11 @@ impl Inner {
                 .zip(&self.rows[range.clone()])
                 .all(|(s, r)| s.key == r.spec.key)
         {
-            for (row, spec) in self.rows[range].iter_mut().zip(specs) {
+            for (i, (row, spec)) in self.rows[range.clone()].iter_mut().zip(specs).enumerate() {
+                let abs_i = range.start + i;
+                let collapsed = self.code_collapsible
+                    && spec.is_code()
+                    && !self.expanded_code.contains(&spec.key);
                 self.changes.row_changed(&row.spec, &spec);
                 if row.spec == spec {
                     row.spec = spec;
@@ -2705,8 +2945,9 @@ impl Inner {
                     row.spec = spec;
                     row.shaped = None;
                 } else {
-                    let stale = if (row.spec.is_code() && spec.is_code())
-                        || (row.spec.table_cols().is_some() && spec.table_cols().is_some())
+                    let stale = if !collapsed
+                        && ((row.spec.is_code() && spec.is_code())
+                            || (row.spec.table_cols().is_some() && spec.table_cols().is_some()))
                     {
                         row.shaped.take().or(row.stale.take())
                     } else {
@@ -2716,8 +2957,15 @@ impl Inner {
                         Some(_) => row.hscroll,
                         None => 0.0,
                     };
+                    let height = if collapsed {
+                        CODE_HEADER_H
+                    } else {
+                        let _ = abs_i;
+                        row.height
+                    };
                     *row = Row {
-                        height: row.height,
+                        height,
+                        measured: collapsed,
                         hscroll,
                         stale,
                         ..Self::row(spec)
@@ -2850,6 +3098,49 @@ impl View {
         Self(RefCell::new(Inner::new(rows, style)))
     }
 
+    /// Enable collapsible code blocks (collapsed by default with header bar).
+    pub fn set_code_collapsible(&self, on: bool) {
+        let mut inner = self.0.borrow_mut();
+        if inner.code_collapsible == on {
+            return;
+        }
+        inner.code_collapsible = on;
+        for row in &mut inner.rows {
+            if row.spec.is_code() {
+                row.shaped = None;
+                row.height = 0.0;
+                row.measured = false;
+            }
+        }
+        Self::relayout(&mut inner);
+    }
+
+    pub fn code_collapsible(&self) -> bool {
+        self.0.borrow().code_collapsible
+    }
+
+    pub fn set_code_langs(&self, langs: HashMap<RowKey, String>) {
+        self.0.borrow_mut().code_langs = langs;
+    }
+
+    pub fn set_copied_code(&self, key: Option<RowKey>) {
+        self.0.borrow_mut().copied_code = key;
+    }
+
+    /// Expands code block `key` if it is currently collapsed.
+    pub fn expand_code(&self, key: RowKey) {
+        let mut inner = self.0.borrow_mut();
+        if !inner.code_collapsible || !inner.expanded_code.insert(key) {
+            return;
+        }
+        if let Some(i) = inner.find(key) {
+            inner.rows[i].shaped = None;
+            inner.rows[i].height = 0.0;
+            inner.rows[i].measured = false;
+            Self::relayout(&mut inner);
+        }
+    }
+
     /// Reading column cap and the padding around it, as the reader's
     /// scrollable uses them.
     pub fn with_column(self, max_width: f32, padding: Padding) -> Self {
@@ -2948,10 +3239,10 @@ impl View {
     /// Places the caret (`None` leaves the editing state).
     pub fn set_caret(&self, pos: Option<TextPos>) {
         let mut inner = self.0.borrow_mut();
-        // A caret on an embedded row is that row's block selection (§4.5),
-        // e.g. after a block-selected image moved with ⌥↑↓.
+        // A caret on an embedded or collapsed code row is that row's block
+        // selection (§4.5).
         if let Some(i) = pos.and_then(|p| inner.find(p.key)) {
-            if !inner.is_text(i) {
+            if !inner.is_editable_text(i) {
                 inner.set_caret_pos(None, None);
                 inner.block = Some(i);
                 inner.epoch += 1;
@@ -3245,7 +3536,10 @@ impl View {
         let scroll = self.rest_scroll();
         let mut inner = self.0.borrow_mut();
         let i = inner.find(key)?;
-        if !inner.rows[i].spec.is_text() {
+        if !inner.rows[i]
+            .spec
+            .is_editable_text_key(inner.code_collapsible, &inner.expanded_code)
+        {
             return None;
         }
         let y = (scroll + below - inner.rows[i].top).max(0.0);
@@ -3290,7 +3584,7 @@ impl View {
     pub fn grapheme_step(&self, pos: TextPos, forward: bool) -> Option<TextPos> {
         let mut inner = self.0.borrow_mut();
         let row = inner.find(pos.key)?;
-        if !inner.rows[row].spec.is_text() {
+        if !inner.is_editable_text(row) {
             return None;
         }
         let byte = inner.clamp_byte(row, pos.byte);
@@ -3334,7 +3628,7 @@ impl View {
     pub fn motion_step(&self, pos: TextPos, motion: Motion) -> Option<TextPos> {
         let mut inner = self.0.borrow_mut();
         let row = inner.find(pos.key)?;
-        if !inner.rows[row].spec.is_text() {
+        if !inner.is_editable_text(row) {
             return None;
         }
         let byte = inner.clamp_byte(row, pos.byte);
@@ -3435,7 +3729,6 @@ impl View {
         inner.handle_rect(inner.find(key)?)
     }
 
-    /// Heading fold chevron box for `key` in widget coordinates.
     /// The grip `grip` of table row `key`, in widget coordinates.
     pub fn row_table_grip_rect(&self, key: RowKey, grip: TableGrip) -> Option<Rectangle> {
         let inner = self.0.borrow();
@@ -3520,7 +3813,7 @@ impl View {
     pub fn embed_at(&self, at: Point) -> Option<RowKey> {
         let inner = self.0.borrow();
         let (i, local) = inner.locate(at)?;
-        (!inner.is_text(i) && local.y >= 0.0).then(|| inner.rows[i].spec.key)
+        (!inner.is_editable_text(i) && local.y >= 0.0).then(|| inner.rows[i].spec.key)
     }
 
     /// Text content of row `key` (empty string for embedded rows or unknown key).
@@ -3563,6 +3856,12 @@ impl View {
             return false;
         };
         pos.byte >= inner.len(pos.row)
+    }
+}
+
+impl RowSpec {
+    fn is_editable_text_key(&self, collapsible: bool, expanded: &HashSet<RowKey>) -> bool {
+        self.is_text() && !(collapsible && self.is_code() && !expanded.contains(&self.key))
     }
 }
 

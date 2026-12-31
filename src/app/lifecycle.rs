@@ -277,6 +277,8 @@ impl App {
         self.close_confirm = None;
         self.close_after_save = None;
         self.window_closing = true;
+        self.sync_active_scratch();
+        self.prune_closed_scratch_notes();
         // A close cannot wait for the settle timer or ask the window, so it
         // saves the latest frame with the last known state.
         self.save_window_frame(self.window_fullscreen, self.window_maximized);

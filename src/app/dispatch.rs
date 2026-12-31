@@ -50,6 +50,11 @@ impl App {
         if self.overlay != Overlay::ImageZoom {
             self.drop_image_zoom();
         }
+        // Any dismissal or switch away from the live theme picker reverts an
+        // uncommitted preview back to the theme active when it opened.
+        if self.overlay != Overlay::ThemePicker && self.theme_preview_origin.is_some() {
+            task = Task::batch([task, self.revert_theme_preview()]);
+        }
         // Every way off the search page stops its search and frees the texts.
         if !self.vault_open && !self.vault_corpus.is_idle() {
             self.vault_corpus.begin(u64::MAX);
@@ -99,6 +104,9 @@ impl App {
         }
         if let Some(glass) = self.sync_glass() {
             task = Task::batch([task, glass]);
+        }
+        if let Some(titlebar) = self.sync_titlebar() {
+            task = Task::batch([task, titlebar]);
         }
         if let Some(edited) = self.sync_document_edited() {
             task = Task::batch([task, edited]);
@@ -242,6 +250,11 @@ impl App {
         }
         match msg {
             Message::Open(p) => self.load_file_unless_dirty(p),
+            Message::NewFile => self.create_scratch_tab(),
+            Message::SaveScratchPicked(scratch_path, Some(target)) => {
+                self.save_scratch_to_disk(scratch_path, target)
+            }
+            Message::SaveScratchPicked(_, None) => Task::none(),
             Message::Refresh => self.refresh_status(),
             Message::DismissError => {
                 self.error = None;
@@ -256,6 +269,9 @@ impl App {
                 let Some(path) = self.focused_file_path() else {
                     return self.show_toast("No file open".into());
                 };
+                if is_scratch_path(&path) {
+                    return self.show_toast("Save the file first".into());
+                }
                 match crate::platform::reveal(&path) {
                     Ok(()) => self.show_toast(crate::platform::REVEALED.into()),
                     Err(error) => self.show_error_toast(error),
@@ -265,6 +281,9 @@ impl App {
                 let Some(path) = self.file.clone() else {
                     return self.show_toast("No file open".into());
                 };
+                if is_scratch_path(&path) {
+                    return self.show_toast("Save the file first".into());
+                }
                 if !matches!(
                     document_kind(Some(path.as_path())),
                     crate::prepare::Kind::Markdown | crate::prepare::Kind::Tex
@@ -293,6 +312,9 @@ impl App {
                 );
                 Task::batch([toast, work])
             }
+            Message::ExportPdf if self.is_scratch_open() => {
+                self.show_toast("Save the file first".into())
+            }
             Message::ExportPdf => self.export_pdf(),
             Message::PrintDocument => self.print_document(),
             Message::PrintDone(result) => self.print_done(result),
@@ -316,6 +338,9 @@ impl App {
                 let Some(path) = self.file.as_ref() else {
                     return self.show_toast("No file open".into());
                 };
+                if is_scratch_path(path) {
+                    return self.show_toast("Save the file first".into());
+                }
                 self.open_externally(path.to_string_lossy().into_owned(), false);
                 Task::none()
             }
@@ -348,6 +373,9 @@ impl App {
                 let Some(path) = self.focused_file_path() else {
                     return self.show_toast("No file open".into());
                 };
+                if is_scratch_path(&path) {
+                    return self.show_toast("Save the file first".into());
+                }
                 let Some(expected) = path.to_str().map(str::to_owned) else {
                     return self.show_error_toast("File path cannot be copied as text".into());
                 };
@@ -425,10 +453,8 @@ impl App {
                 self.open_overlay(Overlay::Command);
                 iced::widget::operation::focus(Self::overlay_input_id())
             }
-            Message::OpenThemePicker => {
-                self.open_overlay(Overlay::ThemePicker);
-                iced::widget::operation::focus(Self::overlay_input_id())
-            }
+            Message::OpenThemePicker => self.open_theme_picker(),
+            Message::ToggleThemePicker => self.toggle_theme_picker(),
             Message::OpenVaultSearch => {
                 if self.workspace.is_none() {
                     // No folder open: pick one first.
@@ -1068,6 +1094,7 @@ impl App {
                     .find(|(_, b)| {
                         let mut keys = Vec::new();
                         crate::render::collect_callout_keys(b, &mut keys);
+                        crate::render::collect_code_keys(b, &mut keys);
                         keys.contains(&key)
                     })
                     .map(|(id, _)| *id);
@@ -2466,6 +2493,7 @@ impl App {
                     // `update` pushes the glass state to this window next.
                     self.glass_window = Some(id);
                 }
+                self.titlebar_window.get_or_insert(id);
                 self.refresh_window_mode_after_native_transition(id)
             }
             Message::WindowOpened(id, size, position) => {
@@ -2678,6 +2706,9 @@ impl App {
                 let Some(path) = self.file.clone() else {
                     return Task::none();
                 };
+                if is_scratch_path(&path) {
+                    return self.pick_save_scratch_file(path);
+                }
                 // The text is not the file's own: never write it back.
                 if let Some(view_only) = self.view_only {
                     return self.show_error_toast(view_only.reason().into());
@@ -2964,6 +2995,17 @@ impl App {
                 self.overlay_selected = 0;
                 // A new list under a still pointer is not motion.
                 self.list_pointer.settle();
+                if self.overlay == Overlay::ThemePicker {
+                    if self.overlay_query.is_empty() {
+                        return self.reset_theme_preview_to_origin();
+                    }
+                    let preview = self.preview_selected_theme();
+                    let scroll = iced::widget::operation::scroll_to(
+                        Self::overlay_scroll_id(),
+                        iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+                    );
+                    return Task::batch([preview, scroll]);
+                }
                 // The first row is selected, so a scrolled list shows it.
                 iced::widget::operation::scroll_to(
                     Self::overlay_scroll_id(),
@@ -2988,7 +3030,11 @@ impl App {
                 let next = (self.overlay_selected as isize + d).clamp(0, len as isize - 1);
                 self.overlay_selected = next as usize;
                 self.list_pointer.settle();
-                self.scroll_overlay_to_cursor_with_len(len)
+                let scroll = self.scroll_overlay_to_cursor_with_len(len);
+                if self.overlay == Overlay::ThemePicker {
+                    return Task::batch([self.preview_selected_theme(), scroll]);
+                }
+                scroll
             }
             Message::OverlayPick(index) => {
                 // A row click is Enter on that row.
@@ -2998,6 +3044,9 @@ impl App {
             Message::OverlayHover(index) => {
                 if self.list_pointer.take_motion() {
                     self.overlay_selected = index;
+                    if self.overlay == Overlay::ThemePicker {
+                        return self.preview_selected_theme();
+                    }
                 }
                 Task::none()
             }
@@ -3025,6 +3074,7 @@ impl App {
                 Overlay::ThemePicker => {
                     let themes = self.filtered_themes();
                     if let Some(t) = themes.get(self.overlay_selected).cloned() {
+                        self.theme_preview_origin = None;
                         self.overlay = Overlay::None;
                         return Task::done(t.message());
                     }

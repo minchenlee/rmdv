@@ -136,7 +136,7 @@ impl App {
         if unknown {
             context.body_position = tab.context.body_position;
             context.place = tab.context.place;
-        } else {
+        } else if !is_scratch_path(&tab.path) {
             self.reading_log.set_position(&tab.path, context.position());
         }
         if tab.context == context {
@@ -153,7 +153,11 @@ impl App {
         let new_tab = self.pending_new_tab.take().is_some_and(|wanted| {
             canonicalize_existing_path(wanted) == canonicalize_existing_path(path.to_path_buf())
         });
-        let root = self.workspace.clone();
+        let root = if is_scratch_path(path) {
+            None
+        } else {
+            self.workspace.clone()
+        };
         if self.tabs.active_tab().map(|tab| tab.path.as_path()) == Some(path) {
             return;
         }
@@ -295,7 +299,8 @@ impl App {
         if self.dirty_after_autosave() {
             return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
         }
-        if !tab.path.is_file() {
+        let is_scratch = is_scratch_path(&tab.path);
+        if !is_scratch && !tab.path.is_file() {
             return self.show_toast(format!("File not found: {}", tab.title()));
         }
         // The tab shows in place of the vault search page, as a search hit
@@ -306,32 +311,54 @@ impl App {
         } else {
             self.checkpoint_active_tab()
         };
+        self.sync_active_scratch();
         self.tabs.active = index;
         self.persist_tabs_now();
-        if let Some(root) = tab.root.clone() {
-            let elsewhere = self
-                .workspace
-                .as_deref()
-                .map_or(true, |current| !tab.in_workspace(current));
-            if elsewhere && root.is_dir() {
-                self.invalidate_pending_tab_restore();
-                self.pending_tab_switch = Some(PendingTabSwitch {
-                    index,
-                    path: tab.path.clone(),
-                    nav: None,
-                });
-                // The switch keeps the sidebar as it is. A plain workspace
-                // loads at once, so the file follows here; Full Mindmap
-                // loads it later and resumes the switch then.
-                let open = self.open_workspace(root, false);
-                let resume = self.resume_tab_switch();
-                return Task::batch([checkpoint, open, resume]);
+        if !is_scratch {
+            if let Some(root) = tab.root.clone() {
+                let elsewhere = self
+                    .workspace
+                    .as_deref()
+                    .map_or(true, |current| !tab.in_workspace(current));
+                if elsewhere && root.is_dir() {
+                    self.invalidate_pending_tab_restore();
+                    self.pending_tab_switch = Some(PendingTabSwitch {
+                        index,
+                        path: tab.path.clone(),
+                        nav: None,
+                    });
+                    // The switch keeps the sidebar as it is. A plain workspace
+                    // loads at once, so the file follows here; Full Mindmap
+                    // loads it later and resumes the switch then.
+                    let open = self.open_workspace(root, false);
+                    let resume = self.resume_tab_switch();
+                    return Task::batch([checkpoint, open, resume]);
+                }
             }
         }
         if self.view_mode == ViewMode::Raw || self.editor.is_some() {
             self.leave_source_view();
         }
         let pending = self.begin_pending_tab_restore(index, tab);
+        if is_scratch {
+            let src = self
+                .scratch_notes
+                .get(&pending.tab.path)
+                .cloned()
+                .unwrap_or_default();
+            if self.full_mindmap.is_some() {
+                let exit = self.exit_full_mindmap(false);
+                if self.full_mindmap.is_none() {
+                    self.supersede_file_loads();
+                    let load = self.apply_loaded_file_now(pending.tab.path, src, None, None);
+                    return Task::batch([checkpoint, exit, load]);
+                }
+                return Task::batch([checkpoint, exit]);
+            }
+            self.supersede_file_loads();
+            let load = self.apply_loaded_file_now(pending.tab.path, src, None, None);
+            return Task::batch([checkpoint, load]);
+        }
         let generation = pending.generation;
         let load = Task::perform(load_file(pending.tab.path.clone()), move |result| {
             Message::TabFileLoaded {
@@ -436,6 +463,10 @@ impl App {
         if self.file.as_ref() == Some(&path) {
             return self.apply_tab_restore_after_file(&path, pending.tab);
         }
+        if is_scratch_path(&path) {
+            let src = self.scratch_notes.get(&path).cloned().unwrap_or_default();
+            return self.apply_loaded_file_now(path, src, None, None);
+        }
         let (generation, index) = (pending.generation, pending.index);
         Task::perform(load_file(path), move |result| Message::TabFileLoaded {
             generation,
@@ -539,7 +570,8 @@ impl App {
     }
 
     /// Close tab `index`. Closing the active tab shows the tab that takes
-    /// its place; closing the last tab leaves the reader as it is.
+    /// its place; closing the last real tab leaves the reader as it is, while
+    /// closing the last scratch tab returns to the welcome screen.
     pub(super) fn close_tab(&mut self, index: usize) -> Task<Message> {
         // A press on a row ends with any close; its index may be stale.
         self.tab_press = None;
@@ -547,8 +579,15 @@ impl App {
             return Task::none();
         }
         let closing_active = index == self.tabs.active;
-        if closing_active && self.dirty_after_autosave() {
+        let closing_scratch = self
+            .tabs
+            .get(index)
+            .is_some_and(|tab| is_scratch_path(&tab.path));
+        if closing_active && !closing_scratch && self.dirty_after_autosave() {
             return self.show_unsaved_edits_toast(self.unsaved_edits_open_message());
+        }
+        if closing_active && closing_scratch {
+            self.sync_active_scratch();
         }
         // Waiting switches follow their tab; one for the closed tab ends.
         if let Some(pending) = self.pending_tab_switch.as_mut() {
@@ -573,7 +612,13 @@ impl App {
             self.remember_closed_tab(index, tab);
         }
         self.persist_tabs_now();
-        if !closing_active || self.tabs.is_empty() {
+        if !closing_active {
+            return Task::none();
+        }
+        if self.tabs.is_empty() {
+            if closing_scratch {
+                self.close_document();
+            }
             return Task::none();
         }
         self.activate_tab(self.tabs.active)
@@ -724,7 +769,8 @@ impl App {
                 let order = (active..self.tabs.len()).chain((0..active).rev());
                 let shown = order.clone().find(|&index| {
                     self.tabs.get(index).is_some_and(|tab| {
-                        tab.path.is_file() && Some(&tab.path) != culprit.as_ref()
+                        (tab.path.is_file() || self.scratch_notes.contains_key(&tab.path))
+                            && Some(&tab.path) != culprit.as_ref()
                     })
                 });
                 let notice = match &culprit {
@@ -757,10 +803,19 @@ impl App {
         let Some(tab) = self.tabs.active_tab().cloned() else {
             return Task::none();
         };
+        let index = self.tabs.active;
+        if is_scratch_path(&tab.path) {
+            let src = self
+                .scratch_notes
+                .get(&tab.path)
+                .cloned()
+                .unwrap_or_default();
+            let _ = self.begin_pending_tab_restore(index, tab.clone());
+            return self.apply_loaded_file_now(tab.path, src, None, None);
+        }
         if !tab.path.is_file() {
             return Task::none();
         }
-        let index = self.tabs.active;
         let pending = self.begin_pending_tab_restore(index, tab);
         let generation = pending.generation;
         Task::perform(load_file(pending.tab.path), move |result| {

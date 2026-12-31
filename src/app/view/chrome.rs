@@ -689,6 +689,7 @@ fn welcome_shortcuts<'a>(pal: Palette) -> Element<'a, Message> {
         .on_press(message)
     };
     let rows = column![
+        kbd("New File", "⌘N", Message::NewFile),
         kbd("Open Folder", "⌘O", Message::OpenFolderPicker),
         kbd("Find File in Workspace", "⌘P", Message::OpenFileFinder),
         kbd("Command Palette", "⌘⇧P", Message::OpenCommandPalette),
@@ -707,7 +708,12 @@ fn welcome_shortcuts<'a>(pal: Palette) -> Element<'a, Message> {
             .size(14)
             .color(pal.muted),
         Space::new().height(14),
-        primary_button("Browse a Project as Mindmap", pal).on_press(Message::ToggleFullMindmap),
+        irow![
+            primary_button("Browse a Project as Mindmap", pal).on_press(Message::ToggleFullMindmap),
+            secondary_button("New File", pal).on_press(Message::NewFile),
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center),
     ]
     .spacing(8);
     column![
