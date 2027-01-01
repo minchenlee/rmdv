@@ -18,6 +18,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             source.to_owned(),
             palette,
             "sans-serif".to_owned(),
+            false,
         )
         .await?;
         std::fs::write(directory.join(format!("{name}.svg")), &output.svg)?;
