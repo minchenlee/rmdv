@@ -165,7 +165,26 @@ fn events_of<'a>(
     if masked != src {
         whole_formulas(src, &mut events, &mut shown);
     }
+    whole_collapsed(src, &mut events);
     (events, shown, found)
+}
+
+/// Gives each link and picture written `[label][]` its `[]` back: the parser
+/// leaves it out of their range, and the end of a leaf is taken from that.
+fn whole_collapsed(src: &str, events: &mut [Ev<'_>]) {
+    for k in 0..events.len() {
+        let (Md::Start(Tag::Link { link_type, .. } | Tag::Image { link_type, .. }), r) = &events[k]
+        else {
+            continue;
+        };
+        let collapsed = matches!(link_type, LinkType::Collapsed | LinkType::CollapsedUnknown);
+        if collapsed && src[r.end..].starts_with("[]") {
+            let end = r.end + 2;
+            let close = matching_end(events, k);
+            events[k].1.end = end;
+            events[close].1.end = end;
+        }
+    }
 }
 
 /// Gives each formula written `\\(x\\)`, which was read as `$x$` among
@@ -611,12 +630,7 @@ fn inline_mapped(
                 title,
                 ..
             }) if marks.link.is_none() => {
-                let mut range = range.clone();
-                let collapsed =
-                    matches!(link_type, LinkType::Collapsed | LinkType::CollapsedUnknown);
-                if collapsed && src[range.end..].starts_with("[]") {
-                    range.end += 2; // The parser leaves it out.
-                }
+                let range = range.clone();
                 let by = link_by(*link_type, src.get(range.clone())?)?;
                 if title.contains(['\n', '\r']) {
                     return None;

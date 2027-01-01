@@ -272,3 +272,43 @@ fn the_same_formula_twice_in_a_row_stays_two() {
     d.delete(None);
     assert_eq!(d.markdown(), "a $x$$x$ b\n");
 }
+
+#[test]
+fn a_collapsed_link_at_the_end_keeps_its_brackets() {
+    let refs = "\n[r]: u\n";
+    for (before, after) in [
+        ("- [r][]\n", "- [r][]5\n"),
+        ("- a\n- [r][]\n", "- a5\n- [r][]\n"),
+        ("- [ ] [r][]\n", "- [ ] [r][]5\n"),
+        ("1. [r][]\n   - b\n", "1. [r][]5\n   - b\n"),
+        ("> - **[r][]**\n", "> - **[r][]5**\n"),
+        ("# [r][]\n", "# [r][]5\n"),
+        ("# [r][] #\n", "# [r][]5 #\n"),
+        ("[r][]\n===\n", "[r][]5\n===\n"),
+        ("> [r][]\n", "> [r][]5\n"),
+    ] {
+        let source = format!("{before}{refs}");
+        assert_eq!(typed(&source, 1, "5"), format!("{after}{refs}"), "{before}");
+    }
+    // An edit before the link leaves it as it is.
+    for before in ["- x [r][]\n", "# x [r][]\n", "# x [r][] #\n"] {
+        let source = format!("{before}{refs}");
+        assert_eq!(typed(&source, 1, "5"), source.replacen('x', "x5", 1));
+    }
+}
+
+#[test]
+fn a_collapsed_link_at_the_end_of_a_cell_keeps_its_brackets() {
+    let source = "| a [r][] | [r][] |\n|---|---|\n| x [r][] | y [r][] |\n\n[r]: u\n";
+    for (row, col, at, want) in [
+        (0, 0, 1, source.replacen("| a ", "| a5 ", 1)),
+        (0, 1, 1, source.replacen("| [r][] |", "| [r][]5 |", 1)),
+        (1, 0, 3, source.replacen("x [r][]", "x [r][]5", 1)),
+        (1, 1, 3, source.replacen("y [r][]", "y [r][]5", 1)),
+    ] {
+        let mut d = doc(source);
+        let id = d.nodes()[0].id;
+        d.edit_cell(id, CellPos { row, col }, at..at, "5").unwrap();
+        assert_eq!(d.markdown(), want);
+    }
+}
