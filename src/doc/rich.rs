@@ -28,6 +28,42 @@ pub enum HardBreak {
     Backslash,
 }
 
+/// How a link that is not `[text](url)` was written.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Hash)]
+pub struct LinkForm {
+    /// The title of an inline link, or the one its definition gives.
+    pub title: String,
+    pub by: LinkBy,
+}
+
+/// What names the address of a link.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Hash)]
+pub enum LinkBy {
+    /// `(url "title")`.
+    #[default]
+    Url,
+    /// `[text][label]`: a definition elsewhere in the file.
+    Label(String),
+    /// `[label][]`.
+    Collapsed(String),
+    /// `[label]`.
+    Shortcut(String),
+    /// `<url>`: the text is the address.
+    Auto,
+    /// `![[Note]]` in a line with other text.
+    Embed,
+}
+
+impl LinkForm {
+    /// The label of the definition the link needs.
+    pub fn label(&self) -> Option<&str> {
+        match &self.by {
+            LinkBy::Label(l) | LinkBy::Collapsed(l) | LinkBy::Shortcut(l) => Some(l),
+            LinkBy::Url | LinkBy::Auto | LinkBy::Embed => None,
+        }
+    }
+}
+
 /// Inline style of a run of text.
 #[derive(Clone, PartialEq, Eq, Debug, Default, Hash)]
 pub struct Marks {
@@ -38,6 +74,16 @@ pub struct Marks {
     /// Marked text (`==x==`).
     pub highlight: bool,
     pub link: Option<Arc<str>>,
+    /// How the link is written, when not as `[text](url)`. Set only with
+    /// `link` (see [`Marks::set_link`]).
+    pub form: Option<Arc<LinkForm>>,
+    /// The source of a formula with its delimiters (`$x^2$`, `\\(x\\)`); the
+    /// text of the run is how it shows. The run is one piece: nothing goes
+    /// into it and no part of it goes away alone.
+    pub math: Option<Arc<str>>,
+    /// The formula comes right after the same one: `$x$$x$` is two runs. In
+    /// a row of them every second one has this.
+    pub twin: bool,
     /// Delimiter of the italic run (`*x*` or `_x_`).
     pub delim: Delim,
     /// Delimiter of the bold run (`**x**` or `__x__`).
@@ -55,6 +101,23 @@ impl Marks {
             && self.code == other.code
             && self.highlight == other.highlight
             && self.link == other.link
+            && self.title() == other.title()
+            && self.math == other.math
+            && self.twin == other.twin
+    }
+
+    /// The title of the link.
+    pub fn title(&self) -> &str {
+        self.form.as_deref().map_or("", |f| &f.title)
+    }
+
+    /// Makes the text a link to `url`, written the plain way, or no link. A
+    /// link that goes there already stays as it is.
+    pub fn set_link(&mut self, url: Option<Arc<str>>) {
+        if self.link != url {
+            self.link = url;
+            self.form = None;
+        }
     }
 
     pub fn get(&self, kind: MarkKind) -> bool {
@@ -256,12 +319,72 @@ impl Rich {
         match found {
             Some((mut m, end, code_after)) => {
                 if at == end && at > 0 {
-                    m.link = None;
+                    m.set_link(None);
                 }
+                m.math = None;
+                m.twin = false;
                 m.code &= code_after;
                 m
             }
             None => Marks::default(),
+        }
+    }
+
+    /// The formula that byte `at` is inside of (not at one of its ends).
+    pub fn formula_at(&self, at: usize) -> Option<Range<usize>> {
+        type Formula<'a> = (&'a Arc<str>, bool);
+        let mut span: Option<(Range<usize>, Formula<'_>)> = None;
+        for (r, m) in self.runs() {
+            let Some(math) = &m.math else {
+                continue;
+            };
+            span = match span {
+                Some((s, of)) if s.end == r.start && of == (math, m.twin) => {
+                    Some((s.start..r.end, of))
+                }
+                _ if r.start >= at => break,
+                _ => Some((r, (math, m.twin))),
+            };
+            if span.as_ref().is_some_and(|(s, _)| s.end > at) {
+                break;
+            }
+        }
+        span.map(|s| s.0).filter(|s| s.start < at && at < s.end)
+    }
+
+    /// `range` with the whole of a formula at each end.
+    pub fn whole_formulas(&self, range: Range<usize>) -> Range<usize> {
+        let start = self
+            .formula_at(range.start)
+            .map_or(range.start, |f| f.start);
+        let end = self.formula_at(range.end).map_or(range.end, |f| f.end);
+        start..end
+    }
+
+    /// Puts the formula `source` in the place of the one at `range`.
+    pub(super) fn set_formula(&mut self, range: Range<usize>, source: Arc<str>, shown: &str) {
+        let marks = self.runs().find(|(r, _)| *r == range).map(|(_, m)| Marks {
+            math: Some(source),
+            ..m.clone()
+        });
+        if let Some(marks) = marks {
+            let at = range.start;
+            self.remove(range);
+            self.insert(at, shown, marks);
+        }
+    }
+
+    /// Where an edit of `range` takes place: all of a formula it touches, and
+    /// next to the one it is inside of.
+    pub fn off_formulas(&self, range: Range<usize>) -> Range<usize> {
+        if !range.is_empty() {
+            return self.whole_formulas(range);
+        }
+        let at = range.start;
+        match self.formula_at(at) {
+            Some(f) if at - f.start < f.end - at => f.start..f.start,
+            Some(f) => f.end..f.end,
+            None => range,
         }
     }
 

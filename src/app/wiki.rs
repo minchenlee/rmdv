@@ -17,6 +17,8 @@ pub(super) struct WikiFiles<'a> {
     workspace: Option<&'a Path>,
     files: &'a [PathBuf],
     images: &'a mut HashMap<(PathBuf, String), Option<PathBuf>>,
+    /// The notes read for `![[Note]]`; `None` while one of them is read.
+    embeds: Option<&'a mut super::note_embeds::NoteEmbeds>,
 }
 
 /// The [`WikiFiles`] of an `App`, which borrows only the fields it reads.
@@ -27,6 +29,7 @@ macro_rules! wiki_files {
             $app.workspace.as_deref(),
             &$app.workspace_files,
             &mut $app.wiki_image_cache,
+            Some(&mut $app.note_embeds),
         )
     };
 }
@@ -52,12 +55,14 @@ impl<'a> WikiFiles<'a> {
         workspace: Option<&'a Path>,
         files: &'a [PathBuf],
         images: &'a mut HashMap<(PathBuf, String), Option<PathBuf>>,
+        embeds: Option<&'a mut super::note_embeds::NoteEmbeds>,
     ) -> Self {
         Self {
             file,
             workspace,
             files,
             images,
+            embeds,
         }
     }
 
@@ -73,7 +78,7 @@ impl<'a> WikiFiles<'a> {
         }
     }
 
-    fn resolve_block(&mut self, b: &mut Block) {
+    pub(super) fn resolve_block(&mut self, b: &mut Block) {
         match b {
             Block::Heading { inlines, .. } | Block::Paragraph(inlines) => {
                 self.resolve_inlines(inlines)
@@ -94,6 +99,13 @@ impl<'a> WikiFiles<'a> {
                     .for_each(|c| self.resolve_inlines(c));
             }
             Block::Image { url, .. } => self.resolve_image(url),
+            Block::Embed { title, note } => {
+                self.resolve_inlines(title);
+                if let (Some(embeds), Some(url)) = (&mut self.embeds, crate::ast::embed_url(title))
+                {
+                    *note = embeds.get(url, self.file);
+                }
+            }
             _ => {}
         }
     }
@@ -202,6 +214,7 @@ fn block_has_wiki(b: &Block) -> bool {
             headers.iter().any(|c| inl(c)) || rows.iter().flatten().any(|c| inl(c))
         }
         Block::Image { url, .. } => url.starts_with(WIKI_SCHEME),
+        Block::Embed { .. } => true,
         _ => false,
     }
 }

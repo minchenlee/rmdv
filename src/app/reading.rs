@@ -345,6 +345,7 @@ fn collect_links(block: &Block, found: &mut impl FnMut(String, &str)) {
             collect_inline_links(inlines, found)
         }
         Block::Blockquote(blocks) => blocks.iter().for_each(|b| collect_links(b, found)),
+        Block::Embed { title, .. } => collect_inline_links(title, found),
         Block::Callout { title, blocks, .. } => {
             collect_inline_links(title, found);
             blocks.iter().for_each(|b| collect_links(b, found));

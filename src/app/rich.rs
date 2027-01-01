@@ -624,6 +624,8 @@ pub(crate) struct LinkEdit {
     pub url: String,
     /// The target was a link already (an empty URL then removes it).
     pub had: bool,
+    /// The field holds the TeX of the formula there, not a URL.
+    pub formula: bool,
     /// Where the field sits: below this rectangle, in surface coordinates.
     pub anchor: iced::Rectangle,
 }
@@ -725,6 +727,13 @@ fn inline_style(m: &doc::Marks) -> InlineStyle {
         code: m.code,
         highlight: m.highlight,
         link: m.link.clone(),
+        math: m.math.as_deref().map(|source| {
+            let tex = doc::Format::formula_tex(&doc::Markdown, source);
+            Arc::new(edit::Formula {
+                tex: tex.to_string(),
+                shown: crate::tex_unicode::to_math_text(tex),
+            })
+        }),
         syntax: None,
     }
 }
@@ -1659,7 +1668,12 @@ impl App {
                 let Some(link) = self.rich_close_link() else {
                     return Some(Task::none());
                 };
-                Some(self.rich_edit(Edit::SetLink(None), link.target))
+                let edit = if link.formula {
+                    Edit::SetFormula(String::new())
+                } else {
+                    Edit::SetLink(None)
+                };
+                Some(self.rich_edit(edit, link.target))
             }
             Message::RichCodeCopy => {
                 let Some((node, _)) = self.rich_caret_code() else {
@@ -3052,6 +3066,7 @@ impl App {
                 Task::none()
             }
             Some(Request::EditLink { target, url }) => self.rich_open_link(target, url),
+            Some(Request::EditFormula { target, tex }) => self.rich_open_formula(target, tex),
             Some(Request::Edit { edit, target }) => self.rich_edit(edit, target),
             Some(Request::ToggleFold(key)) => {
                 let id = rd
@@ -3713,10 +3728,38 @@ impl App {
         rd.link = Some(LinkEdit {
             target,
             had: url.is_some(),
+            formula: false,
             url: url.map(|u| u.to_string()).unwrap_or_default(),
             anchor,
         });
         iced::widget::operation::focus(App::rich_link_input_id())
+    }
+
+    /// A double click on a formula: its TeX in the field ⌘K opens.
+    fn rich_open_formula(&mut self, target: Target, tex: String) -> Task<Message> {
+        let task = self.rich_open_link(target, Some(tex.into()));
+        if let Some(link) = self.rich.doc.as_mut().and_then(|rd| rd.link.as_mut()) {
+            link.formula = true;
+        }
+        task
+    }
+
+    /// The field holds TeX that a line of text cannot hold.
+    fn rich_formula_refused(&self) -> bool {
+        let Some(rd) = self.rich.doc.as_ref() else {
+            return false;
+        };
+        let Some(link) = rd.link.as_ref().filter(|l| l.formula) else {
+            return false;
+        };
+        let in_table = match &link.target {
+            Target::Range { start, .. } => rd
+                .doc
+                .node(NodeId(start.key))
+                .is_some_and(|n| n.table().is_some()),
+            _ => false,
+        };
+        refused_formula(&link.url, in_table)
     }
 
     pub(super) fn rich_link_input_id() -> iced::widget::Id {
@@ -3748,10 +3791,16 @@ impl App {
     }
 
     fn rich_submit_link(&mut self) -> Task<Message> {
+        if self.rich_formula_refused() {
+            return Task::none(); // The field says so.
+        }
         let Some(link) = self.rich_close_link() else {
             return Task::none();
         };
         let url = link.url.trim().to_string();
+        if link.formula {
+            return self.rich_edit(Edit::SetFormula(url), link.target);
+        }
         match (&link.target, url.is_empty()) {
             (_, true) if !link.had => Task::none(),
             (_, true) => self.rich_edit(Edit::SetLink(None), link.target),
@@ -4040,6 +4089,13 @@ impl App {
             return Task::batch([task, self.update_outline_spy(true)]);
         }
         task
+    }
+
+    /// Blocks of `ast` that show other notes changed, the document did not.
+    pub(super) fn rich_embeds_changed(&mut self) {
+        if let Some(rd) = self.rich.doc.as_mut() {
+            rd.rebuild_embeds(&self.ast);
+        }
     }
 
     /// Updates the rows and `ast` entries a change touched, and schedules
@@ -5064,7 +5120,7 @@ fn table_edit(
             doc.exit_table_dropping_row(id, cell.row)
         }
         Edit::Enter => add_row(doc, cell.col),
-        Edit::ToggleMark(_) | Edit::SetLink(_) => text_edit(rd, edit, None),
+        Edit::ToggleMark(_) | Edit::SetLink(_) | Edit::SetFormula(_) => text_edit(rd, edit, None),
         _ => None,
     }
 }
@@ -5216,6 +5272,7 @@ fn text_edit(rd: &mut RichDoc, edit: &Edit, caret: Option<TextPos>) -> Option<Ch
         Edit::LineBreak => rd.doc.insert_line_break(),
         Edit::SetLink(Some(url)) => rd.doc.set_link(url),
         Edit::SetLink(None) => rd.doc.remove_link(),
+        Edit::SetFormula(tex) => rd.doc.set_formula(tex),
         Edit::MoveUnitUp
         | Edit::MoveUnitDown
         | Edit::Convert(_)
@@ -7111,32 +7168,49 @@ const LINK_FIELD_EST_H: f32 = 72.0;
 /// The ⌘K link field, clamped to the viewport and flipping above the caret
 /// near the bottom edge. Enter applies, Esc cancels; existing links also
 /// offer one-click Open and Remove buttons.
+/// `tex` is not empty and cannot be a formula in a line, or in a table cell.
+fn refused_formula(tex: &str, in_table: bool) -> bool {
+    let empty = tex.trim().is_empty();
+    !empty
+        && (in_table && tex.contains('|')
+            || doc::Format::formula_with(&doc::Markdown, "$", tex).is_none())
+}
+
 fn link_field(link: &LinkEdit, pal: Palette) -> Element<'_, Message> {
     use iced::widget::{button, text_input};
+    let formula = link.formula;
+    let refused = formula && refused_formula(&link.url, false);
     let anchor = link.anchor;
     let url = link.url.clone();
     let had = link.had;
     iced::widget::responsive(move |window| {
         let can_open = !url.trim().is_empty();
-        let input = text_input("Paste or type a link", &url)
-            .id(App::rich_link_input_id())
-            .on_input(Message::RichLinkInput)
-            .on_submit(Message::RichLinkSubmit)
-            .padding(Padding::from([6, 10]))
-            .size(view::MENU_LABEL_SIZE)
-            .width(Length::Fill)
-            .style(move |_, _| text_input::Style {
-                background: pal.field().into(),
-                border: iced::Border {
-                    color: pal.border(),
-                    width: 1.0,
-                    radius: crate::theme::radius::XS.into(),
-                },
-                icon: pal.muted,
-                placeholder: pal.subtle,
-                value: pal.floating_menu_fg(),
-                selection: pal.selection,
-            });
+        let input = text_input(
+            if formula {
+                "Type a formula in TeX"
+            } else {
+                "Paste or type a link"
+            },
+            &url,
+        )
+        .id(App::rich_link_input_id())
+        .on_input(Message::RichLinkInput)
+        .on_submit(Message::RichLinkSubmit)
+        .padding(Padding::from([6, 10]))
+        .size(view::MENU_LABEL_SIZE)
+        .width(Length::Fill)
+        .style(move |_, _| text_input::Style {
+            background: pal.field().into(),
+            border: iced::Border {
+                color: pal.border(),
+                width: 1.0,
+                radius: crate::theme::radius::XS.into(),
+            },
+            icon: pal.muted,
+            placeholder: pal.subtle,
+            value: pal.floating_menu_fg(),
+            selection: pal.selection,
+        });
         let mut input_row = iced::widget::row![input]
             .spacing(4)
             .align_y(iced::Alignment::Center);
@@ -7161,9 +7235,14 @@ fn link_field(link: &LinkEdit, pal: Palette) -> Element<'_, Message> {
                 view::floating_menu_hover_button_style(true, false, status, pal)
             })
             .on_press(Message::RichLinkRemove);
-            input_row = input_row.push(open_btn).push(remove_btn);
+            if !formula {
+                input_row = input_row.push(open_btn);
+            }
+            input_row = input_row.push(remove_btn);
         }
-        let hint = if had {
+        let hint = if refused {
+            "This does not fit in a line of text"
+        } else if had {
             "Enter to apply · empty to remove · Esc to cancel"
         } else {
             "Enter to apply · Esc to cancel"

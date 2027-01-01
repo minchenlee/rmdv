@@ -141,6 +141,7 @@ fn protected_ranges(src: &str) -> Vec<std::ops::Range<usize>> {
     let mut span: Option<(usize, usize)> = None;
     let mut math: Option<usize> = None;
     let mut indented = IndentedCode::default();
+    let mut after_heading = false;
     let mut at = 0;
     for line in src.split_inclusive('\n') {
         let start = at;
@@ -175,11 +176,16 @@ fn protected_ranges(src: &str) -> Vec<std::ops::Range<usize>> {
             span = None;
             continue;
         }
-        if line.trim().is_empty() {
-            // Inline code does not cross a blank line.
+        // Inline code does not cross a blank line (`>` is one in a quote),
+        // and a heading or a list item is a block of its own.
+        let hashes = body.len() - body.trim_start_matches('#').len();
+        let heading = (1..=6).contains(&hashes) && body[hashes..].starts_with(' ');
+        let bullet = ["- ", "* ", "+ "].iter().any(|m| body.starts_with(m));
+        if body.trim().is_empty() || heading || bullet || after_heading {
             span = None;
             math = None;
         }
+        after_heading = heading;
         let bytes = line.as_bytes();
         let mut i = 0;
         while i < bytes.len() {
@@ -376,7 +382,7 @@ fn has_tex(body: &str) -> bool {
 }
 
 /// Like [`has_tex`], or a short expression such as `x` or `f(x)`.
-fn reads_as_math(body: &str) -> bool {
+pub(crate) fn reads_as_math(body: &str) -> bool {
     let b = body.trim();
     has_tex(b)
         || b.is_ascii()
@@ -687,6 +693,33 @@ pub fn enrich_inlines(v: Vec<Inline>) -> Vec<Inline> {
         .collect()
 }
 
+/// The notes of a paragraph that is nothing but `![[Note]]`, or several of
+/// them: the link to each.
+pub fn embedded_notes(v: &[Inline]) -> Option<Vec<Inline>> {
+    let mut text = String::new();
+    for i in v {
+        match i {
+            Inline::Text(t) => text.push_str(t),
+            _ => return None,
+        }
+    }
+    if !text.trim_start().starts_with("![[") {
+        return None;
+    }
+    let mut out = Vec::new();
+    for piece in split_wikilinks(&text)? {
+        match piece {
+            WikiPiece::Embed { url, label } if !is_image_url(&url) => out.push(Inline::Link {
+                url,
+                children: vec![Inline::Text(label)],
+            }),
+            WikiPiece::Text(t) if t.trim().is_empty() => {}
+            _ => return None,
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 fn needs_enrich(v: &[Inline]) -> bool {
     // Markers may be split between texts: single characters say enough.
     let pairs = |c| {
@@ -712,7 +745,7 @@ fn needs_enrich(v: &[Inline]) -> bool {
         || has_split_brackets(v)
 }
 
-fn is_image_url(url: &str) -> bool {
+pub fn is_image_url(url: &str) -> bool {
     let path = url.strip_prefix(WIKI_SCHEME).unwrap_or(url);
     Path::new(path)
         .extension()

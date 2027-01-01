@@ -284,6 +284,12 @@ fn push_block_text(b: &Block, out: &mut String) {
             out.push('\n');
         }
         Block::Rule => {}
+        Block::Embed { title, .. } => {
+            for i in title {
+                push_inline_text(i, out);
+            }
+            out.push('\n');
+        }
         Block::Callout { title, blocks, .. } => {
             for i in title {
                 push_inline_text(i, out);

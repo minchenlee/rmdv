@@ -24,6 +24,8 @@ mod fuzz_tests;
 #[cfg(test)]
 mod gate_tests;
 #[cfg(test)]
+mod link_math_tests;
+#[cfg(test)]
 mod note_syntax_tests;
 #[cfg(test)]
 mod rich_blocks_tests;
@@ -42,10 +44,10 @@ pub use format::{Around, BlockChange, Format, InputRule, ItemPlace, Markdown, Pa
 pub use history::History;
 pub use model::{
     Alignment, CellPos, Container, DiagramKind, Heads, Ids, ImageTimestamp, ItemMarker, Kind,
-    LinkedFile, Marker, Node, NodeId, Pos, Prefix, Role, Selection, Spelling, Syntax, Table,
+    LinkedFile, Marker, Node, NodeId, Pos, Prefix, Refs, Role, Selection, Spelling, Syntax, Table,
     TableSelection, TableSyntax, TaskBox,
 };
-pub use rich::{Delim, HardBreak, MarkKind, Marks, Rich, StrikeDelim};
+pub use rich::{Delim, HardBreak, LinkBy, LinkForm, MarkKind, Marks, Rich, StrikeDelim};
 pub use rich_blocks::{is_supported_image_ext, linked_file_asset, pasted_image_asset, IMAGE_EXTS};
 pub use source::SourcePlace;
 pub use transaction::{Change, EditKind, Transaction};

@@ -1,6 +1,7 @@
 //! Nodes of the document model. No format syntax lives here except the
 //! recorded `Syntax`, which only format adapters read.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -276,6 +277,49 @@ pub struct Syntax {
     /// The text as it is written, set by `Format::respell` on an edited
     /// text leaf.
     pub spelling: Option<Arc<Spelling>>,
+    /// The link definitions of the file, for text that can hold links.
+    pub refs: Option<Arc<Refs>>,
+}
+
+/// The link reference definitions of a file (`[label]: url "title"`), by
+/// label. The first one of a label counts.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Hash)]
+pub struct Refs(BTreeMap<String, RefTarget>);
+
+/// Where a definition points.
+#[derive(Clone, PartialEq, Eq, Debug, Hash)]
+pub struct RefTarget {
+    pub url: Arc<str>,
+    pub title: String,
+}
+
+impl Refs {
+    /// Labels match in any case and with any blanks between their words.
+    fn key(label: &str) -> String {
+        let words: Vec<&str> = label.split_whitespace().collect();
+        words.join(" ").to_uppercase().to_lowercase()
+    }
+
+    pub fn get(&self, label: &str) -> Option<&RefTarget> {
+        self.0.get(&Refs::key(label))
+    }
+
+    pub fn add(&mut self, label: &str, target: RefTarget) {
+        self.0.entry(Refs::key(label)).or_insert(target);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// These definitions and those of `more` with other labels.
+    pub fn with(&self, more: &Refs) -> Refs {
+        let mut all = self.0.clone();
+        for (label, target) in &more.0 {
+            all.entry(label.clone()).or_insert_with(|| target.clone());
+        }
+        Refs(all)
+    }
 }
 
 /// The source of a text leaf that was edited, so the next edit changes

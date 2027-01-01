@@ -196,7 +196,11 @@ fn every_text_leaf_of_the_corpus_is_traced_to_its_own_characters() {
                     // Syntax that shows as other text, as a whole.
                     || (from.starts_with("[[") && from.contains(c) && from.ends_with("]]"))
                     || (from.starts_with("[^") && from.contains(c) && from.ends_with(']'))
-                    || (from.starts_with('~') && from.ends_with('~'));
+                    || (from.starts_with('~') && from.ends_with('~'))
+                    // A link named by its text, and a formula.
+                    || (from.starts_with('[') && from.contains(c) && from.ends_with(']'))
+                    || (from.starts_with('<') && from.contains(c) && from.ends_with('>'))
+                    || (from.starts_with('$') && from.ends_with('$'));
                 assert!(ok, "{c:?} from {from:?} in {:?}", node.raw());
             }
         }

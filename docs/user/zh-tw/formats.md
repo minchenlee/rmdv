@@ -48,6 +48,7 @@ rmdv 能讀從 Notion、Obsidian、Bear、Typora、Logseq 和 Apple 備忘錄匯
 - Callout（`> [!note]`）、`<details>` 摺疊區塊，以及 Notion 的 `<aside>` 方塊
 - `[[wikilinks]]`、`![[image.png]]`、`==highlights==` 和註腳
 - `:emoji:` 代碼、`H~2~O`，以及會隱藏起來的 `%%comments%%`
+- 單獨一行的 `![[另一篇筆記]]` 或 `![[另一篇筆記#標題]]`，會用一個框顯示那篇筆記，或其中那一段
 - 寫在 `\[…\]` 或標了 `math` 的程式碼區塊裡的數學式
 - 圖片寬度，例如 `![alt|300](a.png)`
 - HTML 表格，以及 `<kbd>`、`<sub>`、`<mark>` 這類標籤
@@ -59,13 +60,14 @@ Notion 會在檔名後面加一長串代碼，rmdv 會把它藏起來。從 Noti
 大部分都可以像一般文字一樣直接編輯。輸入 `> [!tip]` 再按空白鍵，就會新增一個 callout。下面這些要按兩下，改它的原始碼：
 
 - 可以摺疊的 callout（`> [!note]-`）、`<details>` 和 `<aside>`
-- 數學式，以及含有 `![[image.png]]`、`^[a note]` 或 `%%a comment%%` 的段落
+- 單獨一行的數學式和 `![[另一篇筆記]]`
+- 含有 `![[image.png]]`、`^[a note]` 或 `%%a comment%%` 的段落
 
 直接在頁面上輸入的 `![[image.png]]`、`^[a note]` 和 `%%a comment%%`，要重新打開檔案才會顯示成該有的樣子。
 
 ### 照原樣顯示的寫法
 
-單獨的網址、`^block-ids`、`[/]` 這類額外的待辦狀態，以及 Logseq 的屬性，在頁面上會照你打的文字顯示。`![[Other note]]` 是連到那篇筆記的連結，不會帶出內容。rmdv 沒有外掛。
+單獨的網址、`^block-ids`、`[/]` 這類額外的待辦狀態，以及 Logseq 的屬性，在頁面上會照你打的文字顯示。rmdv 沒有外掛。
 
 ## PDF
 

@@ -14,12 +14,19 @@ use std::sync::Arc;
 
 use super::markdown_parse::{read_inline, Piece};
 use super::markdown_write::{full_spelling, strip_prefixed_lines, write_inline, Care, Context};
-use crate::doc::model::{Container, Heads, Kind, Node, Role, Spelling};
+use crate::doc::model::{Container, Heads, Kind, Node, Refs, Role, Spelling};
 use crate::doc::rich::{Delim, HardBreak, MarkKind, Marks, Rich, StrikeDelim};
+
+/// Where a text is written: in what, and in a file with which definitions.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Place<'a> {
+    pub(super) shape: Shape,
+    pub(super) refs: Option<&'a Refs>,
+}
 
 /// What the text is written in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Place {
+pub(super) enum Shape {
     /// A paragraph or a setext heading. `item`: a list item, where `[x] `
     /// at the start is a task box. `quote`: it may be the first line of a
     /// quote, where `[!note]` starts a callout.
@@ -30,23 +37,39 @@ pub(super) enum Place {
     Cell,
 }
 
-impl Place {
-    pub(super) fn of(node: &Node) -> Self {
-        match node.role() {
-            Some(Role::Heading(level)) if !writes_setext(node, level) => Place::Atx,
-            _ if node.callout().is_some() => Place::Atx,
-            _ => Place::Block {
-                item: node.is_item(),
-                quote: matches!(node.path.last(), Some(Container::Quote { .. })),
-            },
+impl<'a> Place<'a> {
+    pub(super) fn of(node: &'a Node) -> Self {
+        Place {
+            shape: Shape::of(node),
+            refs: node.syntax.refs.as_deref(),
+        }
+    }
+
+    pub(super) fn cell(refs: Option<&'a Refs>) -> Self {
+        Place {
+            shape: Shape::Cell,
+            refs,
         }
     }
 
     fn context(self) -> Context {
-        match self {
-            Place::Block { .. } => Context::Block,
-            Place::Atx => Context::Atx,
-            Place::Cell => Context::TableCell,
+        match self.shape {
+            Shape::Block { .. } => Context::Block,
+            Shape::Atx => Context::Atx,
+            Shape::Cell => Context::TableCell,
+        }
+    }
+}
+
+impl Shape {
+    fn of(node: &Node) -> Self {
+        match node.role() {
+            Some(Role::Heading(level)) if !writes_setext(node, level) => Shape::Atx,
+            _ if node.callout().is_some() => Shape::Atx,
+            _ => Shape::Block {
+                item: node.is_item(),
+                quote: matches!(node.path.last(), Some(Container::Quote { .. })),
+            },
         }
     }
 }
@@ -188,7 +211,7 @@ fn alike(got: &[Cell<'_>], want: &[Cell<'_>]) -> bool {
 }
 
 /// `source`, alone in `place`, reads as `want` (tidy).
-fn reads_as(source: &str, want: &[Cell<'_>], place: Place, strict: bool) -> bool {
+fn reads_as(source: &str, want: &[Cell<'_>], place: Place<'_>, strict: bool) -> bool {
     // Whether the CJK emphasis rewrite runs over a line can depend on the
     // rest of the file, so new syntax must read well with and without it.
     read_inline(source, place, true).is_some_and(|r| alike(&cells(&r.0), want))
@@ -196,24 +219,24 @@ fn reads_as(source: &str, want: &[Cell<'_>], place: Place, strict: bool) -> bool
 }
 
 /// `source` does not read as `want` without the CJK emphasis rewrite.
-fn needs_rewrite(source: &str, want: &[Cell<'_>], place: Place) -> bool {
+fn needs_rewrite(source: &str, want: &[Cell<'_>], place: Place<'_>) -> bool {
     let read = || read_inline(source, place, false);
     source.contains('*') && !source.is_ascii() && !read().is_some_and(|r| alike(&cells(&r.0), want))
 }
 
 /// The text with the fewest escapes that reads back.
-pub(super) fn canonical(rich: &Rich, place: Place) -> String {
+pub(super) fn canonical(rich: &Rich, place: Place<'_>) -> String {
     spell(rich, place, true)
 }
 
-fn spell(rich: &Rich, place: Place, strict: bool) -> String {
+fn spell(rich: &Rich, place: Place<'_>, strict: bool) -> String {
     let rich = &tidy(rich);
     if rich.is_empty() {
         return String::new();
     }
     let want = cells(rich);
-    let parted = |s: String| match place {
-        Place::Block { item, .. } => super::markdown_tokens::part_notes(s, item),
+    let parted = |s: String| match place.shape {
+        Shape::Block { item, .. } => super::markdown_tokens::part_notes(s, item),
         _ => s,
     };
     for care in [Care::None, Care::Some] {
@@ -287,7 +310,7 @@ fn spell(rich: &Rich, place: Place, strict: bool) -> String {
 }
 
 /// `source` without the character references it reads the same without.
-fn fewer_references(mut source: String, want: &[Cell<'_>], place: Place) -> String {
+fn fewer_references(mut source: String, want: &[Cell<'_>], place: Place<'_>) -> String {
     let mut from = 0;
     while let Some(at) = source[from..].find("&#").map(|k| from + k) {
         let Some(end) = source[at..].find(';').map(|k| at + k) else {
@@ -349,6 +372,7 @@ fn blanks_apart(rich: &Rich) -> Rich {
             if !m.code {
                 *m = Marks {
                     link: m.link.clone(),
+                    form: m.form.clone(),
                     ..Marks::default()
                 };
             }
@@ -369,7 +393,7 @@ struct Mapped<'a> {
 }
 
 /// `None`: the source does not read as `rich`.
-fn map(sp: &Spelling, place: Place) -> Option<Mapped<'_>> {
+fn map<'a>(sp: &'a Spelling, place: Place<'_>) -> Option<Mapped<'a>> {
     let (got, pieces) = read_inline(&sp.source, place, true)?;
     let rich = tidy(&sp.rich);
     let got = cells(&got);
@@ -419,7 +443,7 @@ const MAX: usize = 64 * 1024;
 
 /// `new` (tidy) written by changing only what differs from the spellings it
 /// came from: a head of one and a tail of one (the same, or two that merged).
-fn splice(new: &Rich, from: &[Mapped<'_>], place: Place) -> Option<String> {
+fn splice(new: &Rich, from: &[Mapped<'_>], place: Place<'_>) -> Option<String> {
     let cs = cells(new);
     let strict = !from.iter().any(|m| m.rewritten);
     let ends: Vec<(usize, usize)> = from
@@ -503,8 +527,9 @@ fn splice(new: &Rich, from: &[Mapped<'_>], place: Place) -> Option<String> {
                         x.set(kind, false);
                     }
                 }
-                if x.link == m.link {
+                if x.link == m.link && x.form == m.form {
                     x.link = None;
+                    x.form = None;
                 }
             });
             if !mids.contains(&inner) {
@@ -556,7 +581,7 @@ fn with_few_escapes(
     source: &str,
     near: usize,
     want: &[Cell<'_>],
-    place: Place,
+    place: Place<'_>,
     strict: bool,
 ) -> Option<String> {
     const TRIES: usize = 12;
@@ -675,7 +700,7 @@ pub(super) fn char_sources(node: &Node, rich: &Rich) -> Option<(String, CharSour
 pub(super) fn sources_in(
     rich: &Rich,
     source: &str,
-    place: Place,
+    place: Place<'_>,
 ) -> Option<Vec<(usize, Range<usize>)>> {
     if rich.is_empty() {
         return Some(Vec::new());
@@ -708,10 +733,34 @@ pub(super) fn sources_in(
 
 /// See `Format::fit_text`.
 pub(super) fn fit_text(node: &mut Node) {
-    if let Kind::Text { rich, .. } = &mut node.kind {
+    let refs = node.syntax.refs.clone();
+    let fit = |rich: &mut Rich| {
         super::markdown_tokens::fit_notes(rich);
+        super::markdown_tokens::fit_formulas(rich);
+        super::markdown_tokens::fit_links(rich, refs.as_deref());
+    };
+    match &mut node.kind {
+        Kind::Text { rich, .. } => fit(rich),
+        Kind::Table(table) => {
+            // A row that changes is written again.
+            let row = |cells: &mut Vec<Rich>| {
+                let before = cells.clone();
+                cells.iter_mut().for_each(fit);
+                *cells != before
+            };
+            let head = row(&mut table.head);
+            let body: Vec<bool> = table.rows.iter_mut().map(row).collect();
+            if let Some(ts) = &mut node.syntax.table {
+                ts.head_dirty |= head;
+                for (line, changed) in ts.body_lines.iter_mut().zip(body) {
+                    line.1 |= changed;
+                }
+            }
+            return;
+        }
+        _ => return,
     }
-    if Place::of(node) != Place::Atx {
+    if Shape::of(node) != Shape::Atx {
         return;
     }
     if let Kind::Text { rich, .. } = &mut node.kind {
@@ -726,7 +775,11 @@ pub(super) fn respell(node: &mut Node, old: &[&Node]) {
     let Some(rich) = node.rich() else {
         return;
     };
-    let place = Place::of(node);
+    let refs = node.syntax.refs.clone();
+    let place = Place {
+        shape: Shape::of(node),
+        refs: refs.as_deref(),
+    };
     let shown = tidy(rich);
     let known: Vec<(bool, Spelling)> = old
         .iter()
@@ -830,14 +883,18 @@ pub(super) fn heads_of(node: &Node, lines: usize) -> Option<&[String]> {
         && (h.callout.as_ref()).is_none_or(|c| c.raw.ends_with([' ', '\t']))
         && Some(h.role) == node.role()
         && h.setext == node.syntax.setext
-        && !(h.setext && Place::of(node) == Place::Atx)
+        && !(h.setext && Shape::of(node) == Shape::Atx)
         && h.lines.len() == lines;
     fits.then_some(&h.lines[..])
 }
 
 /// The cells of a table row as written, when the row splits into `want`
 /// cells that read as them; a cell that does not is `None`.
-pub(super) fn row_sources<'a>(line: &'a str, want: &[Rich]) -> Vec<Option<&'a str>> {
+pub(super) fn row_sources<'a>(
+    line: &'a str,
+    want: &[Rich],
+    place: Place<'_>,
+) -> Vec<Option<&'a str>> {
     let body = line.trim();
     let body = body.strip_prefix('|').unwrap_or(body);
     let mut parts: Vec<&str> = Vec::new();
@@ -863,7 +920,7 @@ pub(super) fn row_sources<'a>(line: &'a str, want: &[Rich]) -> Vec<Option<&'a st
             let same = if t.is_empty() {
                 part.trim().is_empty()
             } else {
-                reads_as(part.trim(), &cells(&t), Place::Cell, false)
+                reads_as(part.trim(), &cells(&t), place, false)
             };
             same.then_some(part)
         })

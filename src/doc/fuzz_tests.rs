@@ -87,7 +87,10 @@ fn rich_fuzz_fidelity_one_keystroke_changes_one_character() {
                 let slashes = now.matches(extra).count() - was.matches(extra).count();
                 // A link named by its target gets a text of its own.
                 let named = was.is_empty() && now.starts_with('|') && now.contains('x');
-                let ok = named || slashes <= 2 && diff(&was_plain, &now_plain) == ("", "x");
+                // So does one named by its text: `[a]` becomes `[xa][a]`.
+                let label = was.is_empty() && now.contains('x') && now.contains("][");
+                let ok =
+                    named || label || slashes <= 2 && diff(&was_plain, &now_plain) == ("", "x");
                 if !ok {
                     bad.push(format!("{name}: {was:?} -> {now:?}"));
                 }
@@ -140,6 +143,7 @@ struct Step {
 }
 
 const TYPED: &[&str] = &[
+    "![[Note]]",
     "a",
     "x",
     " ",
@@ -211,6 +215,10 @@ const TYPED: &[&str] = &[
     "| a | b |",
     "===",
     "＊＊全形＊＊",
+    "[t][ref]",
+    "[Ref][]",
+    "$x^2$",
+    "$a_1+b$",
 ];
 
 const PASTED: &[&str] = &[
@@ -241,6 +249,10 @@ const PASTED: &[&str] = &[
     "* * *\n",
     "![a](b.png)\n",
     "a  \nb\\\nc\n\nd",
+    "[the *text*][ref] and [ref]\n\n[ref]: http://other \"T\"\n",
+    "a $x^2$ and \\(y\\) b\n",
+    "<http://auto.link> [t](u \"Title\")\n",
+    "$x^2$",
 ];
 
 const MARKS: &[MarkKind] = &[
@@ -567,7 +579,12 @@ fn look(r: &Rich) -> Vec<(char, u8, String)> {
             | (m.strike as u8) << 2
             | (m.code as u8) << 3
             | (m.highlight as u8) << 4;
-        let link = m.link.as_deref().unwrap_or_default();
+        let mut link = m.link.as_deref().unwrap_or_default().to_string();
+        link.push_str(m.title());
+        if m.form.as_deref().is_some_and(|f| f.by == LinkBy::Embed) {
+            link.push('!');
+        }
+        link.push_str(m.math.as_deref().unwrap_or_default());
         for c in r.text()[range].chars() {
             match c {
                 ' ' | '\t' => {
@@ -583,7 +600,7 @@ fn look(r: &Rich) -> Vec<(char, u8, String)> {
                         out.push(('\n', 0, String::new()));
                     }
                 }
-                c => out.push((c, style, link.to_string())),
+                c => out.push((c, style, link.clone())),
             }
         }
     }
@@ -674,6 +691,13 @@ fn view(d: &Document, numbered: &mut bool) -> Vec<String> {
         }
         prev = path.iter().map(key).collect();
         let body = match n.kind() {
+            // Its note is drawn there once it is read again.
+            Kind::Text {
+                role: Role::Paragraph,
+                rich,
+            } if d.format().only_embeds(rich) => {
+                format!("Opaque {:?}", d.block_source(n.id()))
+            }
             Kind::Text { role, rich } => {
                 let empty = look(rich).is_empty();
                 let task = n.task().filter(|_| !empty);
@@ -876,6 +900,12 @@ const SMALL: &[&str] = &[
     "- a\n\n  > [!tip]\n  > text\n\n> [!warning]\n>\n> apart\n> > [!x]Tight\n",
     "See [[Note]], [[Dir/B#c|b]] and ==mark== :smile: H~2~O[^1].\n\n[^1]: The *note*.\n[^b]: Two\n",
     "| [[A\\|b]] | ==x== |\n|---|---|\n| :+1: | [^1] |\n",
+    "See [the *text*][ref], [Ref] and [ref][].\n\n[ref]: http://r/a \"A title\"\n",
+    "- a [link](u \"t\") b\n- <http://auto.link> and [b][x y]\n\n[x y]: <a b.md>\n\nend\n",
+    "Let $x^2$ be **$a_1$** or \\(f(x)\\).\n\n# Of $E=mc^2$\n\n> $5 and $6, $\\alpha$中文\n",
+    "See ![[Note]] and ![[N#h|b]] here.\n\n![[Note]]\n\n- ![[a]]\n- ![[b]] c\n\nend\n",
+    "$x$ $x$ and **$x$** $x$ $y$\n",
+    "| $x_1$ | [ref] |\n|---|---|\n| a $b$ c | [t][ref] |\n\n[ref]: #r\n",
 ];
 
 fn rounds(default: u64) -> u64 {

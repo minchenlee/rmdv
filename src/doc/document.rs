@@ -11,7 +11,7 @@ use super::history::History;
 use super::identity::match_ids;
 use super::input_rules;
 use super::model::{
-    Container, Ids, ItemMarker, Kind, Marker, Node, NodeId, Pos, Role, Selection, Syntax,
+    Container, Ids, ItemMarker, Kind, Marker, Node, NodeId, Pos, Refs, Role, Selection, Syntax,
     TableSelection, TaskBox,
 };
 use super::rich::{HardBreak, MarkKind, Marks, Rich};
@@ -38,6 +38,8 @@ pub struct Document {
     pub(crate) table_selection: Option<TableSelection>,
     /// Marks the next typed text gets (set by a toggle with no selection).
     pub(crate) pending: Option<Marks>,
+    /// The link definitions of the file, when it has any.
+    pub(crate) refs: Option<Arc<Refs>>,
 }
 
 impl Change {
@@ -184,6 +186,7 @@ impl Document {
     pub fn parse(source: &str, format: Arc<dyn Format>) -> Self {
         let mut ids = Ids::default();
         let parsed = format.parse(source, &mut ids);
+        let refs = Some(format.refs(source)).filter(|r| !r.is_empty());
         let mut doc = Document {
             format,
             prefix: parsed.prefix,
@@ -193,6 +196,7 @@ impl Document {
             selection: None,
             table_selection: None,
             pending: None,
+            refs: refs.map(Arc::new),
         };
         doc.ensure_node();
         debug_assert_eq!(doc.markdown(), source);
@@ -313,6 +317,7 @@ impl Document {
     /// Sets or clears the caret (the reading state has none, spec 6.1).
     /// A caret move ends typing merge and clears pending marks.
     pub fn set_selection(&mut self, selection: Option<Selection>) {
+        let selection = selection.map(|s| self.off_formulas(s));
         if selection != self.selection {
             self.history.seal();
             self.pending = None;
@@ -323,6 +328,29 @@ impl Document {
         self.selection = selection;
     }
 
+    /// The selection with the whole of a formula at each end: nothing goes
+    /// into one. A caret inside one goes to its nearer end.
+    fn off_formulas(&self, sel: Selection) -> Selection {
+        let rich = |p: Pos| self.node(p.node).and_then(Node::rich);
+        let at = |p: Pos, byte: usize| Pos { byte, ..p };
+        if sel.is_collapsed() {
+            let p = sel.head;
+            return rich(p).map_or(sel, |r| {
+                Selection::caret(at(p, r.off_formulas(p.byte..p.byte).start))
+            });
+        }
+        let (a, _) = self.ordered(sel);
+        let out = |p: Pos| {
+            let end = |f: Range<usize>| if p == a { f.start } else { f.end };
+            let formula = rich(p).and_then(|r| r.formula_at(p.byte));
+            formula.map_or(p, |f| at(p, end(f)))
+        };
+        Selection {
+            anchor: out(sel.anchor),
+            head: out(sel.head),
+        }
+    }
+
     pub fn table_selection(&self) -> Option<TableSelection> {
         self.table_selection
     }
@@ -330,6 +358,18 @@ impl Document {
     /// Sets or clears the active selection/caret inside a `Kind::Table` cell.
     /// When `Some`, clears the regular node selection (`selection()`).
     pub fn set_table_selection(&mut self, selection: Option<TableSelection>) {
+        let selection = selection.map(|mut s| {
+            let cell = self.node(s.node).and_then(|n| n.table()?.cell(s.cell));
+            if let Some(cell) = cell {
+                let r = cell.off_formulas(s.anchor.min(s.head)..s.anchor.max(s.head));
+                (s.anchor, s.head) = if s.anchor <= s.head {
+                    (r.start, r.end)
+                } else {
+                    (r.end, r.start)
+                };
+            }
+            s
+        });
         if selection != self.table_selection {
             self.history.seal();
             self.pending = None;
@@ -420,7 +460,53 @@ impl Document {
         };
         self.selection = tx.after;
         self.table_selection = tx.after_table;
+        if prefix.is_some() || self.definitions(&old) != self.definitions(&tx.nodes) {
+            self.read_refs();
+        }
         (old, prefix, change)
+    }
+
+    /// The parts of `nodes` that may hold link definitions.
+    fn definitions(&self, nodes: &[Node]) -> Vec<String> {
+        let mut out = Vec::new();
+        for n in nodes {
+            if n.kind == Kind::Opaque {
+                out.push(self.written(n).into_owned());
+            }
+            out.push(n.gap.clone());
+        }
+        out.retain(|s| s.contains("]:"));
+        out
+    }
+
+    fn read_refs(&mut self) {
+        let refs = Some(self.format.refs(&self.markdown())).filter(|r| !r.is_empty());
+        self.refs = refs.map(Arc::new);
+    }
+
+    /// Tells the text of a transaction the link definitions of the file. A
+    /// leaf from elsewhere whose definition says something else here is
+    /// written again.
+    fn tell_refs(&self, nodes: &mut [Node]) {
+        for n in nodes {
+            if self.refs.is_none() && n.syntax.refs.is_none() || n.is_opaque() {
+                continue;
+            }
+            if self.refs != n.syntax.refs {
+                n.syntax.refs = match (&self.refs, &n.syntax.refs) {
+                    (Some(own), Some(new)) => Some(Arc::new(own.with(new))),
+                    (own, new) => own.clone().or_else(|| new.clone()),
+                };
+            }
+            if !n.dirty {
+                let mut fit = n.clone();
+                self.format.fit_text(&mut fit);
+                if fit.kind != n.kind {
+                    *n = fit;
+                    n.dirty = true;
+                }
+            }
+        }
     }
 
     /// Applies a transaction and records it for undo.
@@ -509,6 +595,7 @@ impl Document {
         self.prefix = prefix;
         self.nodes = nodes;
         self.ensure_node();
+        self.read_refs();
         self.history.clear();
         self.pending = None;
         self.table_selection = None;
@@ -712,10 +799,12 @@ impl Document {
         after: Option<Selection>,
         kind: EditKind,
     ) -> Transaction {
+        self.keep_definitions(&range, &mut nodes);
         self.adopt(&mut range, &mut nodes);
         self.join_sublists(&mut range, &mut nodes);
         self.place_callouts(&mut range, &mut nodes);
         self.relevel(&mut range, &mut nodes);
+        self.tell_refs(&mut nodes);
         self.respell(&range, &mut nodes);
         self.fit_indent(&range, &mut nodes);
         let tail = &self.nodes[range.end.min(self.nodes.len())..];
@@ -768,6 +857,25 @@ impl Document {
             after_table: None,
             kind,
             prefix: None,
+        }
+    }
+
+    /// A link definition in the gaps of the leaves that `nodes` take the
+    /// place of goes after the last of them, unless one of them has it.
+    fn keep_definitions(&self, range: &Range<usize>, nodes: &mut [Node]) {
+        let end = range.end.min(self.nodes.len());
+        for old in &self.nodes[range.start.min(end)..end] {
+            let text = old.gap.trim();
+            if !text.contains("]:") || self.format.blank_gap(&old.gap) {
+                continue;
+            }
+            let kept = |n: &Node| n.gap.contains(text) || n.raw.contains(text);
+            if nodes.iter().any(kept) {
+                continue;
+            }
+            if let Some(last) = nodes.last_mut() {
+                last.gap.push_str(&old.gap);
+            }
         }
     }
 
@@ -1039,8 +1147,11 @@ impl Document {
         const NEAR: usize = 4;
         let end = range.end.min(self.nodes.len());
         let replaced = &self.nodes[range.start.min(end)..end];
-        for n in nodes.iter_mut().filter(|n| n.dirty && n.is_text()) {
+        for n in nodes.iter_mut().filter(|n| n.dirty) {
             self.format.fit_text(n);
+            if !n.is_text() {
+                continue;
+            }
             let old: Vec<&Node> = match replaced.iter().find(|o| o.id == n.id) {
                 Some(own) if own.rich() == n.rich() || replaced.len() > NEAR => vec![own],
                 Some(_) => replaced.iter().collect(),
@@ -1465,7 +1576,13 @@ impl Document {
             let own = node.path.last().map(Container::key);
             self.nodes[p].path.iter().all(|c| Some(c.key()) != own)
         });
-        let fired = input_rules::run(self.format.input_rules(), node, first, caret)?;
+        let fired = input_rules::run(
+            self.format.input_rules(),
+            node,
+            first,
+            caret,
+            self.refs.as_deref(),
+        )?;
         if fired.block == Some(BlockChange::Rule) {
             self.pending = None;
             return self.replace_with_rule(i, EditKind::InputRule, now);
@@ -1497,7 +1614,7 @@ impl Document {
             if let Some(mark) = fired.ended {
                 m.set(mark, false);
             }
-            m.link = None;
+            m.set_link(None);
             Some(m)
         } else {
             None
@@ -1773,16 +1890,40 @@ impl Document {
             }
         }
         let to = to?;
-        let (a, b) = self.ordered(Selection {
+        // Backspace after a formula takes all of it.
+        let sel = self.off_formulas(Selection {
             anchor: to,
             head: sel.head,
         });
+        let (a, b) = self.ordered(sel);
         self.delete_between(a, b, now)
     }
 
     /// Enter: splits the node at the caret. In an empty list item, leaves
     /// the list.
     pub fn split(&mut self) -> Option<Change> {
+        // After `![[Note]]` on a line of its own, the note is drawn there.
+        let embeds = self
+            .selection
+            .filter(Selection::is_collapsed)
+            .and_then(|_| {
+                let (i, at) = self.caret_pos()?;
+                let (role, rich) = text_node(&self.nodes[i])?;
+                let whole = role == Role::Paragraph && at == rich.len();
+                (whole && self.format.only_embeds(rich)).then(|| self.nodes[i].id)
+            });
+        let split = self.split_text()?;
+        let Some(i) = embeds.and_then(|id| self.index_of(id)) else {
+            return Some(split);
+        };
+        let mut node = self.nodes[i].clone();
+        node.raw = self.written(&node).into_owned();
+        node.kind = Kind::Opaque;
+        let tx = self.build(i..i + 1, vec![node], self.selection, EditKind::InputRule);
+        Some(split.then(self.apply_at(tx, Instant::now())))
+    }
+
+    fn split_text(&mut self) -> Option<Change> {
         let now = Instant::now();
         let sel = self.selection?;
         let mut change = None;
@@ -2708,7 +2849,7 @@ impl Document {
                     let from = if i == ia { a.byte } else { 0 };
                     let to = if i == ib { b.byte } else { r.len() };
                     let mut rich = r.clone();
-                    rich.apply(from..to, |m| m.link = url.clone());
+                    rich.apply(from..to, |m| m.set_link(url.clone()));
                     if rich == *r {
                         nodes.push(node.clone());
                     } else {
@@ -2739,6 +2880,50 @@ impl Document {
         }
         let (a, b) = self.ordered(sel);
         self.link_range(a, b, url)
+    }
+
+    /// The formula the selection holds, and nothing else: its source.
+    fn selected_formula(&self) -> Option<Arc<str>> {
+        let (rich, range) = match (self.selection, self.table_selection) {
+            (Some(sel), _) => {
+                let (a, b) = self.ordered(sel);
+                let rich = self.node(a.node).filter(|_| a.node == b.node)?.rich()?;
+                (rich, a.byte..b.byte)
+            }
+            (None, Some(t)) => {
+                let cell = self.node(t.node)?.table()?.cell(t.cell)?;
+                (cell, t.anchor.min(t.head)..t.anchor.max(t.head))
+            }
+            _ => return None,
+        };
+        let (_, m) = rich.runs().find(|(r, _)| *r == range)?;
+        m.math.clone()
+    }
+
+    /// Gives the formula that is selected other TeX, without any its text
+    /// goes away. `None`: no formula is selected, or a line of text cannot
+    /// hold `tex`.
+    pub fn set_formula(&mut self, tex: &str) -> Option<Change> {
+        let was = self.selected_formula()?;
+        if tex.trim().is_empty() {
+            return self.delete(None);
+        }
+        let (source, shown) = self.format.formula_with(&was, tex)?;
+        if *source == *was {
+            return None;
+        }
+        let Some(sel) = self.selection else {
+            return self.table_set_formula(source.into(), &shown);
+        };
+        let (a, b) = self.ordered(sel);
+        let i = self.index_of(a.node)?;
+        let mut rich = self.nodes[i].rich()?.clone();
+        rich.set_formula(a.byte..b.byte, source.into(), &shown);
+        let new = with_rich(&self.nodes[i], rich);
+        let after = self.caret_at(a.node, a.byte + shown.len());
+        let tx = self.build(i..i + 1, vec![new], after, EditKind::Structure);
+        self.pending = None;
+        Some(self.apply_at(tx, Instant::now()))
     }
 
     /// Removes the links in the selection, or the link at a collapsed
@@ -2780,6 +2965,7 @@ impl Document {
         let at = floor_boundary(rich.text(), at);
         let after = Marks {
             link: None,
+            form: None,
             code: false,
             ..rich.marks_at(at)
         };

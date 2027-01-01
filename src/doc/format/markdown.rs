@@ -1,7 +1,7 @@
 //! The Markdown format adapter.
 
 use super::{markdown_trace, Around, Format, InputRule, Parsed, Traced};
-use crate::doc::model::{Container, Ids, Node, NodeId};
+use crate::doc::model::{Container, Ids, Node, NodeId, Refs};
 
 /// CommonMark plus the reader's extensions (tables, strikethrough, task
 /// lists, math), without smart punctuation.
@@ -15,6 +15,20 @@ impl Format for Markdown {
 
     fn parse_fragment(&self, source: &str, ids: &mut Ids) -> Parsed {
         super::markdown_parse::parse_fragment(source, ids)
+    }
+
+    fn refs(&self, source: &str) -> Refs {
+        super::markdown_parse::refs(source)
+    }
+
+    fn formula_tex<'a>(&self, source: &'a str) -> &'a str {
+        super::markdown_parse::tex_of(source).unwrap_or(source)
+    }
+
+    fn formula_with(&self, was: &str, tex: &str) -> Option<(String, String)> {
+        let source = super::markdown_parse::formula_with(was, tex)?;
+        let shown = super::markdown_parse::formula_text(&source)?;
+        Some((source, shown))
     }
 
     fn write_node(&self, node: &Node) -> String {
@@ -75,6 +89,10 @@ impl Format for Markdown {
 
     fn respell(&self, node: &mut Node, old: &[&Node]) {
         super::markdown_spell::respell(node, old)
+    }
+
+    fn only_embeds(&self, rich: &crate::doc::Rich) -> bool {
+        super::markdown_tokens::only_embeds(rich)
     }
 
     fn input_rules(&self) -> &[InputRule] {

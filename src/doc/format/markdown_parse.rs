@@ -9,17 +9,19 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use pulldown_cmark::{CowStr, Event as Md, LinkType, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{
+    BrokenLink, BrokenLinkCallback, CowStr, Event as Md, LinkType, Options, Parser, Tag, TagEnd,
+};
 
-use super::markdown_spell::Place;
-use super::markdown_tokens::{is_note, items, Item};
+use super::markdown_spell::{Place, Shape};
+use super::markdown_tokens::{is_note, items, only_embeds, Item};
 use super::Parsed;
 use crate::compat::{callout_head, html_pieces, BlockTag, CalloutHead, HtmlPiece};
 use crate::doc::model::{
-    Alignment, CalloutBox, Container, DiagramKind, Ids, Kind, Node, Prefix, Role, Syntax, Table,
-    TableSyntax, TaskBox,
+    Alignment, CalloutBox, Container, DiagramKind, Ids, Kind, Node, Prefix, RefTarget, Refs, Role,
+    Syntax, Table, TableSyntax, TaskBox,
 };
-use crate::doc::rich::{Delim, HardBreak, Marks, Rich, StrikeDelim};
+use crate::doc::rich::{Delim, HardBreak, LinkBy, LinkForm, Marks, Rich, StrikeDelim};
 use crate::parser::Markers;
 
 /// The reader's options without smart punctuation, which would change the
@@ -88,6 +90,144 @@ pub(super) fn parse_fragment(source: &str, ids: &mut Ids) -> Parsed {
     parse_with(source, ids, 0)
 }
 
+/// See `Format::refs`.
+pub(super) fn refs(source: &str) -> Refs {
+    if !source.contains("]:") {
+        return Refs::default();
+    }
+    let masked = crate::compat::mask_source(&source[frontmatter_len(source)..]);
+    let (cooked, _, marker) = crate::parser::preprocess_cjk_emphasis(&masked);
+    known_refs(&Parser::new_ext(&cooked, options()), marker)
+}
+
+fn known_refs<'a, F: BrokenLinkCallback<'a>>(parser: &Parser<'a, F>, m: Option<Markers>) -> Refs {
+    let plain = |s: &str| m.map_or_else(|| s.to_string(), |m| s.replace(m, ""));
+    let mut refs = Refs::default();
+    for (label, def) in parser.reference_definitions().iter() {
+        let target = RefTarget {
+            url: plain(&def.dest).into(),
+            title: def.title.as_deref().map(plain).unwrap_or_default(),
+        };
+        refs.add(&plain(label), target);
+    }
+    refs
+}
+
+/// The events of `src`, whose comments and `\\(…\\)` are written the other
+/// way in `masked`, with ranges in `src`. `refs`: definitions that stand
+/// elsewhere. Also `masked` with the formulas as they are in `src`, and the
+/// definitions found.
+fn events_of<'a>(
+    src: &str,
+    masked: &str,
+    cjk: bool,
+    refs: Option<&Refs>,
+) -> (Vec<Ev<'a>>, String, Refs) {
+    let (cooked, inserts, marker) = if cjk {
+        crate::parser::preprocess_cjk_emphasis(masked)
+    } else {
+        (masked.into(), Vec::new(), None)
+    };
+    // The dollars of `$5 and $6`.
+    let (cooked, dollars) = crate::parser::mask_currency_dollars(cooked, options());
+    let back = |off: usize| crate::parser::map_offset_back(off as u32, &inserts) as usize;
+    let known = |link: BrokenLink<'_>| {
+        let label = marker.map_or_else(
+            || link.reference.to_string(),
+            |m| link.reference.replace(m, ""),
+        );
+        let to = refs?.get(&label)?;
+        Some((
+            CowStr::from(to.url.to_string()),
+            CowStr::from(to.title.clone()),
+        ))
+    };
+    let parser = Parser::new_with_broken_link_callback(&cooked, options(), Some(known));
+    let found = if masked.contains("]:") {
+        known_refs(&parser, marker)
+    } else {
+        Refs::default()
+    };
+    let mut events: Vec<Ev<'a>> = parser
+        .into_offset_iter()
+        .map(|(ev, r)| {
+            let mut ev = ev;
+            if let Some(m) = marker {
+                ev = unmark(ev, m);
+            }
+            if let Some(d) = dollars {
+                ev = map_text(ev, |s| s.contains(d).then(|| s.replace(d, "$")));
+            }
+            (ev.into_static(), back(r.start)..back(r.end))
+        })
+        .collect();
+    let mut shown = masked.to_string();
+    if masked != src {
+        whole_formulas(src, &mut events, &mut shown);
+    }
+    whole_collapsed(src, &mut events);
+    (events, shown, found)
+}
+
+/// Gives each link and picture written `[label][]` its `[]` back: the parser
+/// leaves it out of their range, and the end of a leaf is taken from that.
+fn whole_collapsed(src: &str, events: &mut [Ev<'_>]) {
+    for k in 0..events.len() {
+        let (Md::Start(Tag::Link { link_type, .. } | Tag::Image { link_type, .. }), r) = &events[k]
+        else {
+            continue;
+        };
+        let collapsed = matches!(link_type, LinkType::Collapsed | LinkType::CollapsedUnknown);
+        if collapsed && src[r.end..].starts_with("[]") {
+            let end = r.end + 2;
+            let close = matching_end(events, k);
+            events[k].1.end = end;
+            events[close].1.end = end;
+        }
+    }
+}
+
+/// Gives each formula written `\\(x\\)`, which was read as `$x$` among
+/// fillers, its own bytes back.
+fn whole_formulas(src: &str, events: &mut [Ev<'_>], shown: &mut String) {
+    let filler = |c: char| c == crate::compat::FILLER;
+    for k in 0..events.len() {
+        let (Md::InlineMath(_), r) = &events[k] else {
+            continue;
+        };
+        if src[r.start..].starts_with('$') {
+            continue;
+        }
+        let before = shown[..r.start].len() - shown[..r.start].trim_end_matches(filler).len();
+        let after = shown[r.end..].len() - shown[r.end..].trim_start_matches(filler).len();
+        // Two formulas side by side: each has its own `\\(` and `\\)`.
+        let head = &src[r.start - before..=r.start];
+        let Some(open) = head.rfind("\\(").map(|o| r.start - before + o) else {
+            continue;
+        };
+        let tail = &src[r.end - 1..r.end + after];
+        let Some(close) = tail.find("\\)").map(|o| r.end - 1 + o + 2) else {
+            continue;
+        };
+        shown.replace_range(open..close, &src[open..close]);
+        events[k].1 = open..close;
+        let cut = |e: &mut Ev<'_>, front: usize, end: usize| {
+            if let Md::Text(t) = &e.0 {
+                if t.len() == e.1.len() && t.len() >= front + end {
+                    e.0 = Md::Text(CowStr::from(t[front..t.len() - end].to_string()));
+                    e.1 = e.1.start + front..e.1.end - end;
+                }
+            }
+        };
+        if let Some(prev) = k.checked_sub(1).map(|p| &mut events[p]) {
+            cut(prev, 0, prev.1.end.saturating_sub(open));
+        }
+        if let Some(next) = events.get_mut(k + 1).filter(|n| n.1.start < close) {
+            cut(next, close - next.1.start, 0);
+        }
+    }
+}
+
 fn parse_with(source: &str, ids: &mut Ids, fm: usize) -> Parsed {
     let body = &source[fm..];
     // The reader's CJK emphasis rewrite (`parser.rs`, issue #6), so the
@@ -95,15 +235,8 @@ fn parse_with(source: &str, ids: &mut Ids, fm: usize) -> Parsed {
     // map back to `body`; the marker never reaches the model's text.
     // Comments hidden and `\[…\]` written as math, each in the bytes it had.
     let masked = crate::compat::mask_source(body);
-    let (cooked, inserts, marker) = crate::parser::preprocess_cjk_emphasis(&masked);
-    let back = |off: usize| crate::parser::map_offset_back(off as u32, &inserts) as usize;
-    let events: Vec<Ev<'_>> = Parser::new_ext(&cooked, options())
-        .into_offset_iter()
-        .map(|(ev, r)| match marker {
-            Some(m) => (unmark(ev, m), back(r.start)..back(r.end)),
-            None => (ev, r),
-        })
-        .collect();
+    let (events, masked, refs) = events_of(body, &masked, true, None);
+    let refs = (!refs.is_empty()).then(|| Arc::new(refs));
 
     let mut walk = Walk {
         src: body,
@@ -135,6 +268,9 @@ fn parse_with(source: &str, ids: &mut Ids, fm: usize) -> Parsed {
         seed.syntax.crlf =
             body[seed.range.clone()].ends_with("\r\n") || (newline == 0 && body.contains("\r\n"));
         seed.syntax.no_eol = newline == 0;
+        if matches!(seed.kind, Kind::Text { .. } | Kind::Table(_)) {
+            seed.syntax.refs = refs.clone();
+        }
         // What was hidden or rewritten there must not reach the text of a
         // leaf, which is written back: the reader draws it.
         if masked[seed.range.clone()] != body[seed.range.clone()] {
@@ -222,10 +358,11 @@ pub(super) fn read_inline(source: &str, place: Place, cjk: bool) -> Option<(Rich
         return None;
     }
     // `[x] ` at the start of a list item is a task box.
-    if matches!(place, Place::Block { quote: true, .. }) && callout_head(source).is_some() {
+    let shape = place.shape;
+    if matches!(shape, Shape::Block { quote: true, .. }) && callout_head(source).is_some() {
         return None;
     }
-    if matches!(place, Place::Block { item: true, .. }) {
+    if matches!(shape, Shape::Block { item: true, .. }) {
         // `* **` is a rule.
         let mut line = source.lines().next().unwrap_or("").chars();
         let (mut only, mut other) = (None, false);
@@ -245,40 +382,31 @@ pub(super) fn read_inline(source: &str, place: Place, cjk: bool) -> Option<(Rich
             return None;
         }
     }
-    let (before, after) = match place {
-        Place::Block { .. } => ("", "\n"),
-        Place::Atx => ("# ", "\n"),
-        Place::Cell => ("| ", " |\n| --- |\n"),
+    let (before, after) = match shape {
+        Shape::Block { .. } => ("", "\n"),
+        Shape::Atx => ("# ", "\n"),
+        Shape::Cell => ("| ", " |\n| --- |\n"),
     };
     let src = [before, source, after].concat();
-    // `\[x=1\]` would be math in a file.
+    // `\(x\)` is math in a file, as `\[x=1\]` is.
+    let mut masked = std::borrow::Cow::Borrowed(src.as_str());
     if source.contains(r"\[") || source.contains(r"\(") {
-        if let std::borrow::Cow::Owned(masked) = crate::compat::mask_source(&src) {
-            if masked.matches('$').count() != src.matches('$').count() {
-                return None;
-            }
+        let other = crate::compat::mask_source(&src);
+        if other.matches('$').count() != src.matches('$').count() {
+            masked = other;
         }
     }
-    let (cooked, inserts, marker) = if cjk {
-        crate::parser::preprocess_cjk_emphasis(&src)
-    } else {
-        (src.as_str().into(), Vec::new(), None)
-    };
-    let back = |off: usize| crate::parser::map_offset_back(off as u32, &inserts) as usize;
-    let events: Vec<Ev<'_>> = Parser::new_ext(&cooked, options())
-        .into_offset_iter()
-        .map(|(ev, r)| match marker {
-            Some(m) => (unmark(ev, m), back(r.start)..back(r.end)),
-            None => (ev, r),
-        })
-        .collect();
+    let (events, shown, _) = events_of(&src, &masked, cjk, place.refs);
+    if shown != src {
+        return None;
+    }
     let mut pieces = Vec::new();
     let mut lead = Rich::default();
-    let inner = match (place, &events[..]) {
+    let inner = match (shape, &events[..]) {
         (
             // In an item, where a task box may stand before it, the reader
             // draws it.
-            Place::Block { item: false, .. },
+            Shape::Block { item: false, .. },
             [(Md::Start(Tag::FootnoteDefinition(_)), def), inner @ .., (Md::End(TagEnd::FootnoteDefinition), _)],
         ) => {
             let inner = note_text(inner)?;
@@ -286,15 +414,15 @@ pub(super) fn read_inline(source: &str, place: Place, cjk: bool) -> Option<(Rich
             inner
         }
         (
-            Place::Block { .. },
+            Shape::Block { .. },
             [(Md::Start(Tag::Paragraph), _), inner @ .., (Md::End(TagEnd::Paragraph), _)],
         ) => inner,
         (
-            Place::Atx,
+            Shape::Atx,
             [(Md::Start(Tag::Heading { .. }), _), inner @ .., (Md::End(TagEnd::Heading(_)), _)],
         ) => inner,
         (
-            Place::Cell,
+            Shape::Cell,
             [(Md::Start(Tag::Table(_)), _), (Md::Start(Tag::TableHead), _), (Md::Start(Tag::TableCell), _), inner @ .., (Md::End(TagEnd::TableCell), _), (Md::End(TagEnd::TableHead), _), (Md::End(TagEnd::Table), _)],
         ) => inner,
         _ => return None,
@@ -302,7 +430,7 @@ pub(super) fn read_inline(source: &str, place: Place, cjk: bool) -> Option<(Rich
     let mut rich = lead;
     inline_mapped(&src, inner, false, &mut rich, &mut pieces)?;
     let note = matches!(events[0].0, Md::Start(Tag::FootnoteDefinition(_)));
-    if !note && matches!(place, Place::Block { item: false, .. }) && is_note(&rich) {
+    if !note && matches!(shape, Shape::Block { item: false, .. }) && is_note(&rich) {
         return None;
     }
     let lead = before.len();
@@ -378,13 +506,16 @@ fn inline_mapped(
     rich: &mut Rich,
     pieces: &mut Vec<Piece>,
 ) -> Option<()> {
-    let mut note = |start: usize, end: usize, source: Range<usize>, exact: bool| {
+    fn note(pieces: &mut Vec<Piece>, start: usize, end: usize, source: Range<usize>, exact: bool) {
         pieces.push(Piece {
             text: start..end,
             source,
             exact,
         })
-    };
+    }
+    // A link whose text is also its address: where it starts in the text,
+    // its first piece and its source.
+    let mut named: Option<(usize, usize, Range<usize>)> = None;
     let mut marks = Marks::default();
     let (mut bold, mut italic, mut strike) = (0u32, 0u32, 0u32);
     for item in items(src, events, whole)? {
@@ -399,7 +530,7 @@ fn inline_mapped(
                 }
                 let at = rich.len();
                 rich.push(&text, &marks);
-                note(at, rich.len(), source, exact);
+                note(pieces, at, rich.len(), source, exact);
                 continue;
             }
             Item::Token {
@@ -410,11 +541,17 @@ fn inline_mapped(
                 let mut m = marks.clone();
                 if let Some(url) = shown.link {
                     m.link = Some(url.into());
+                    m.form = shown.embed.then(|| {
+                        Arc::new(LinkForm {
+                            title: String::new(),
+                            by: LinkBy::Embed,
+                        })
+                    });
                 }
                 let at = rich.len();
                 rich.push(&shown.text, &m);
                 let exact = label.is_some();
-                note(at, rich.len(), label.unwrap_or(source), exact);
+                note(pieces, at, rich.len(), label.unwrap_or(source), exact);
                 continue;
             }
             Item::Mark(on, _) => {
@@ -434,14 +571,14 @@ fn inline_mapped(
                     Some(k) if !t.starts_with('`') && !t.ends_with('`') => {
                         let open = whole.len() - whole.trim_start_matches('`').len();
                         let from = range.start + open + k;
-                        note(at, rich.len(), from..from + t.len(), true);
+                        note(pieces, at, rich.len(), from..from + t.len(), true);
                     }
-                    _ => note(at, rich.len(), range.clone(), false),
+                    _ => note(pieces, at, rich.len(), range.clone(), false),
                 }
             }
             Md::SoftBreak => {
                 rich.push_break(&marks);
-                note(rich.len() - 1, rich.len(), range.clone(), false);
+                note(pieces, rich.len() - 1, rich.len(), range.clone(), false);
             }
             Md::HardBreak => {
                 let written = &src[range.clone()];
@@ -453,7 +590,7 @@ fn inline_mapped(
                 let mut m = marks.clone();
                 m.code = false;
                 rich.push_hard_break(style, &m);
-                note(rich.len() - 1, rich.len(), range.clone(), false);
+                note(pieces, rich.len() - 1, rich.len(), range.clone(), false);
             }
             Md::Start(Tag::Strong) => {
                 bold += 1;
@@ -474,15 +611,59 @@ fn inline_mapped(
                 };
             }
             Md::End(TagEnd::Strikethrough) => strike = strike.checked_sub(1)?,
+            Md::InlineMath(tex) => {
+                let written = src.get(range.clone())?;
+                if tex_of(written) != Some(&**tex) {
+                    return None;
+                }
+                let mut m = marks.clone();
+                m.math = Some(written.into());
+                let at = rich.len();
+                let last = rich.runs().last();
+                m.twin = last.is_some_and(|(_, l)| l.math == m.math && !l.twin);
+                rich.push(&formula_text(written)?, &m);
+                note(pieces, at, rich.len(), range.clone(), false);
+            }
             Md::Start(Tag::Link {
-                link_type: LinkType::Inline,
+                link_type,
                 dest_url,
                 title,
                 ..
-            }) if title.is_empty() && marks.link.is_none() => {
-                marks.link = Some(Arc::from(&**dest_url))
+            }) if marks.link.is_none() => {
+                let range = range.clone();
+                let by = link_by(*link_type, src.get(range.clone())?)?;
+                if title.contains(['\n', '\r']) {
+                    return None;
+                }
+                let mut url = dest_url.to_string();
+                if *link_type == LinkType::Email {
+                    url.insert_str(0, "mailto:");
+                }
+                marks.link = Some(url.into());
+                if !title.is_empty() || by != LinkBy::Url {
+                    marks.form = Some(Arc::new(LinkForm {
+                        title: title.to_string(),
+                        by: by.clone(),
+                    }));
+                }
+                if !matches!(by, LinkBy::Url | LinkBy::Label(_)) {
+                    named = Some((rich.len(), pieces.len(), range));
+                }
             }
-            Md::End(TagEnd::Link) => marks.link = None,
+            Md::End(TagEnd::Link) => {
+                marks.link = None;
+                marks.form = None;
+                if let Some((at, piece, source)) = named.take() {
+                    // `:x:` in an address is no emoji.
+                    let own = src[source.clone()].starts_with('<');
+                    if own && src[source.start + 1..source.end - 1] != rich.text()[at..] {
+                        return None;
+                    }
+                    // One piece: an edit of the text writes the whole link.
+                    pieces.truncate(piece);
+                    note(pieces, at, rich.len(), source, false);
+                }
+            }
             _ => return None,
         }
         marks.bold = bold > 0;
@@ -499,6 +680,99 @@ fn inline_mapped(
         }
     }
     Some(())
+}
+
+/// How the link `written` names its address. `None`: not in one line, or
+/// with characters that a new spelling could not repeat.
+fn link_by(kind: LinkType, written: &str) -> Option<LinkBy> {
+    let own =
+        |label: &str| (!label.contains(['\n', '\r', '|', '\\'])).then(|| label.trim().to_string());
+    let text = |tail: &str| own(written.strip_prefix('[')?.strip_suffix(tail)?);
+    Some(match kind {
+        LinkType::Inline => LinkBy::Url,
+        LinkType::Reference | LinkType::ReferenceUnknown => {
+            let body = written.strip_suffix(']')?;
+            LinkBy::Label(own(&body[body.rfind('[')? + 1..])?)
+        }
+        LinkType::Collapsed | LinkType::CollapsedUnknown => LinkBy::Collapsed(text("][]")?),
+        LinkType::Shortcut | LinkType::ShortcutUnknown => LinkBy::Shortcut(text("]")?),
+        LinkType::Autolink | LinkType::Email => LinkBy::Auto,
+    })
+}
+
+/// The TeX of a formula written with its delimiters.
+pub(super) fn tex_of(written: &str) -> Option<&str> {
+    if let Some(body) = written.strip_prefix("\\(") {
+        return body.strip_suffix("\\)").map(str::trim);
+    }
+    written.strip_prefix('$')?.strip_suffix('$')
+}
+
+/// How the formula `written` shows in a line of text. `None`: it does not
+/// fit there as one piece.
+pub(super) fn formula_text(written: &str) -> Option<String> {
+    let tex = tex_of(written)?;
+    if tex.contains(['\n', '\r']) {
+        return None;
+    }
+    let shown = crate::tex_unicode::to_unicode(tex);
+    let whole = !shown.contains(['\n', '\r', '\t', crate::compat::FILLER])
+        && !shown.starts_with(char::is_whitespace)
+        && !shown.ends_with(char::is_whitespace)
+        && !shown.is_empty();
+    whole.then_some(shown)
+}
+
+/// The text that `![[Note|text]]` shows.
+pub(super) fn embed_text(written: &str) -> Option<String> {
+    let place = Place {
+        shape: Shape::Block {
+            item: false,
+            quote: false,
+        },
+        refs: None,
+    };
+    let (rich, _) = read_inline(written, place, true)?;
+    let mut runs = rich.runs();
+    let form = runs.next()?.1.form.as_deref();
+    let one = form.is_some_and(|f| f.by == LinkBy::Embed) && runs.next().is_none();
+    one.then(|| rich.text().to_string())
+}
+
+/// The formula `was` with the TeX `tex` in it. `None`: a line of text cannot
+/// hold it.
+pub(super) fn formula_with(was: &str, tex: &str) -> Option<String> {
+    let tex = tex.trim();
+    let written = if was.starts_with("\\(") {
+        format!("\\({tex}\\)")
+    } else {
+        format!("${tex}$")
+    };
+    let place = Place {
+        shape: Shape::Block {
+            item: false,
+            quote: false,
+        },
+        refs: None,
+    };
+    let (rich, _) = read_inline(&written, place, true)?;
+    let mut runs = rich.runs();
+    let one = runs.next()?.1.math.as_deref() == Some(&*written) && runs.next().is_none();
+    one.then_some(written)
+}
+
+/// `ev` with the text of its words changed by `f`.
+fn map_text<'a>(ev: Md<'a>, f: impl Fn(&str) -> Option<String>) -> Md<'a> {
+    let fit = |s: CowStr<'a>| f(&s).map_or(s, CowStr::from);
+    match ev {
+        Md::Text(t) => Md::Text(fit(t)),
+        Md::Code(t) => Md::Code(fit(t)),
+        Md::InlineMath(t) => Md::InlineMath(fit(t)),
+        Md::DisplayMath(t) => Md::DisplayMath(fit(t)),
+        Md::Html(t) => Md::Html(fit(t)),
+        Md::InlineHtml(t) => Md::InlineHtml(fit(t)),
+        ev => ev,
+    }
 }
 
 /// `ev` without the CJK rewrite's markers `m`.
@@ -915,7 +1189,7 @@ impl Walk<'_, '_> {
             self.push(range, prefix_end, kind, syntax);
             return;
         }
-        match inline(self.src, events) {
+        match inline(self.src, events).filter(|r| !only_embeds(r)) {
             Some(rich) => self.push(
                 range,
                 prefix_end,

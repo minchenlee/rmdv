@@ -22,8 +22,20 @@ pub struct InlineStyle {
     /// Marked text (`==text==`).
     pub highlight: bool,
     pub link: Option<Arc<str>>,
+    /// A formula: the run is one piece, shown as this says.
+    pub math: Option<Arc<Formula>>,
     /// Syntax colour of a run in a code block row (`TextRole::Code`).
     pub syntax: Option<crate::ast::HlStyle>,
+}
+
+/// A formula in a line of text. The text of its run is its plain reading,
+/// which is what is searched and copied.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Formula {
+    /// What the owner edits.
+    pub tex: String,
+    /// What is drawn, in the math font.
+    pub shown: String,
 }
 
 /// The role of a text row.

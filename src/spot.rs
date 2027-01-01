@@ -224,6 +224,7 @@ fn push_texts(block: &Block, row: usize, out: &mut Vec<Drawn>) {
         }
         Block::CodeBlock { code, .. } => push(code.trim_end_matches('\n').to_string()),
         Block::Blockquote(blocks) => blocks.iter().for_each(|b| push_texts(b, row, out)),
+        Block::Embed { title, .. } => push(crate::search::inlines_text(title)),
         Block::Callout {
             kind,
             title,

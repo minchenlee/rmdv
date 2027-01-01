@@ -568,6 +568,7 @@ impl Document {
         {
             return None;
         }
+        let range = cell.off_formulas(range);
         if range.is_empty() && clean.is_empty() {
             return None;
         }
@@ -598,9 +599,12 @@ impl Document {
 
         if single_char {
             let cur_cell = self.nodes[i].table()?.cell(pos)?;
-            if let Some(fired) =
-                input_rules::run_inline(self.format.input_rules(), cur_cell, caret_byte)
-            {
+            if let Some(fired) = input_rules::run_inline(
+                self.format.input_rules(),
+                cur_cell,
+                caret_byte,
+                self.refs.as_deref(),
+            ) {
                 let mut rule_node = self.nodes[i].clone();
                 if let Kind::Table(t) = &mut rule_node.kind {
                     if let Some(c) = t.cell_mut(pos) {
@@ -641,6 +645,7 @@ impl Document {
         {
             return None;
         }
+        let range = cell.off_formulas(range);
         if !range.is_empty() {
             cell.remove(range.clone());
         }
@@ -1847,7 +1852,7 @@ impl Document {
         }
         let next_url = (!url.is_empty()).then(|| Arc::<str>::from(url));
         let before_cell = cell.clone();
-        cell.apply(range, |m| m.link = next_url.clone());
+        cell.apply(range, |m| m.set_link(next_url.clone()));
         if *cell == before_cell {
             return None;
         }
@@ -1855,6 +1860,32 @@ impl Document {
         node.dirty = true;
         let mut tx = self.build(i..i + 1, vec![node], None, EditKind::Format);
         tx.after_table = Some(tsel);
+        Some(self.apply_at(tx, Instant::now()))
+    }
+
+    pub(super) fn table_set_formula(&mut self, source: Arc<str>, shown: &str) -> Option<Change> {
+        let tsel = self.table_selection?;
+        if source.contains('|') {
+            return None;
+        }
+        let i = self.index_of(tsel.node)?;
+        let mut node = self.nodes[i].clone();
+        let rows_len = node.table()?.rows.len();
+        let Kind::Table(table) = &mut node.kind else {
+            return None;
+        };
+        let at = tsel.anchor.min(tsel.head);
+        let cell = table.cell_mut(tsel.cell)?;
+        cell.set_formula(at..tsel.anchor.max(tsel.head), source, shown);
+        mark_table_row_dirty(&mut node.syntax, rows_len, tsel.cell.row);
+        node.dirty = true;
+        let mut tx = self.build(i..i + 1, vec![node], None, EditKind::Structure);
+        tx.after_table = Some(TableSelection::caret(
+            tsel.node,
+            tsel.cell,
+            at + shown.len(),
+        ));
+        self.pending = None;
         Some(self.apply_at(tx, Instant::now()))
     }
 
@@ -1885,6 +1916,7 @@ impl Document {
         marks.code = false;
         let after_marks = Marks {
             link: None,
+            form: None,
             ..marks
         };
         let end = push_links(cell, at, &links, &after_marks)?;
@@ -1925,6 +1957,7 @@ pub(super) fn push_links(
         }
         let marks = Marks {
             link: Some(Arc::from(url.as_str())),
+            form: None,
             ..around.clone()
         };
         rich.insert(at, text, marks);

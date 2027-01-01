@@ -1086,6 +1086,7 @@ fn render_part<'a>(
             blocks,
             fold,
         } => render_callout(b, kind, title, blocks, *fold, pal, typ, ctx, img),
+        Block::Embed { title, note } => render_embed(title, note.as_deref(), pal, typ, ctx, img),
         Block::Rule => {
             let pal_r = *pal;
             container(Space::new().height(1.0))
@@ -1662,20 +1663,9 @@ fn push_math<'a>(
     ctx: &mut HlCtx<'_>,
 ) {
     let bg = whole_match(text, ctx);
-    // Runs: the math font, except the glyphs it draws for display math
-    // only (a radical that hangs below the line, `^` as an accent), which
-    // keep the body face.
-    let body_face = |c: char| matches!(c, '√' | '∛' | '∜' | '^');
-    let mut start = 0;
-    for (i, c) in shown.char_indices().chain([(shown.len(), ' ')]) {
-        let end_of_run = i == shown.len()
-            || (i > start && body_face(c) != shown[start..].starts_with(body_face));
-        if !end_of_run || i == start {
-            continue;
-        }
-        let run = &shown[start..i];
+    for (run, body) in math_runs(shown) {
         let mut s = make_span(run, pal, size, st, false, None, bg);
-        if !run.starts_with(body_face) {
+        if !body {
             let mut font = iced::Font::with_name(crate::fonts::MATH_FAMILY);
             if st.bold {
                 font.weight = iced::font::Weight::Bold;
@@ -1683,8 +1673,24 @@ fn push_math<'a>(
             s = s.font(font).size(size * MATH_SCALE);
         }
         out.push(s);
-        start = i;
     }
+}
+
+/// The runs of a formula shown in a line, and whether each is in the body
+/// face: the glyphs the math font draws for display math only (a radical
+/// that hangs below the line, `^` as an accent).
+pub(crate) fn math_runs(shown: &str) -> Vec<(&str, bool)> {
+    let body_face = |c: char| matches!(c, '√' | '∛' | '∜' | '^');
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (i, c) in shown.char_indices().chain([(shown.len(), ' ')]) {
+        let body = shown[start..].starts_with(body_face);
+        if i > start && (i == shown.len() || body_face(c) != body) {
+            out.push((&shown[start..i], body));
+            start = i;
+        }
+    }
+    out
 }
 
 /// Background of text that is shown in other characters than it is searched
@@ -1732,7 +1738,7 @@ fn push_script<'a>(
 const SCRIPT_SCALE: f32 = 0.75;
 
 /// Inline math's size against the body text.
-const MATH_SCALE: f32 = 1.08;
+pub(crate) const MATH_SCALE: f32 = 1.08;
 
 fn push_span<'a>(
     i: &'a Inline,
@@ -1902,6 +1908,8 @@ pub(crate) const CALLOUT_PADDING: Padding = Padding {
     bottom: 12.0,
     left: 16.0,
 };
+/// Between the blocks of an embedded note, and under its title.
+const EMBED_GAP: f32 = 10.0;
 pub(crate) const CALLOUT_GAP: f32 = 6.0;
 pub(crate) const CALLOUT_ICON_GAP: f32 = 8.0;
 
@@ -2031,6 +2039,67 @@ fn render_callout<'a>(
             background: Some(callout_fill(accent).into()),
             border: callout_border(accent),
             text_color: Some(pal_c.fg),
+            ..Default::default()
+        })
+        .into()
+}
+
+/// A note shown in another one: its title, a link to it, over its content.
+fn render_embed<'a>(
+    title: &'a [Inline],
+    note: Option<&'a crate::ast::EmbeddedNote>,
+    pal: &Palette,
+    typ: &Typography,
+    ctx: &mut HlCtx<'_>,
+    img: &ImgCtx<'a>,
+) -> Element<'a, Message> {
+    let spans = inline_spans(title, pal, typ.body_size, ctx);
+    let head = row![
+        crate::icon::glyph(crate::icon::ic::FILE_TEXT, typ.body_size, pal.muted),
+        rich_text_spaced(spans, typ.line_height, TextFills::of(pal)),
+    ]
+    .spacing(CALLOUT_ICON_GAP)
+    .align_y(iced::Alignment::Center);
+    let mut col = Column::new().spacing(EMBED_GAP).push(head);
+    if let Some(note) = note {
+        // Search finds the document's own words, and folds are its own too.
+        let mut own = HlCtx {
+            query: "",
+            marks: Vec::new(),
+            at: 0,
+            counter: 0,
+            current_in_block: None,
+            pal: *pal,
+            recently_scrolled: ctx.recently_scrolled,
+            broken_links: None,
+        };
+        let img = &ImgCtx {
+            toggled: None,
+            broken_links: None,
+            long: None,
+            ..*img
+        };
+        for b in &note.blocks {
+            col = col.push(render_part(b, pal, typ, &mut own, img));
+        }
+    }
+    let unknown = crate::ast::embed_url(title)
+        .is_some_and(|url| url.starts_with(crate::compat::WIKI_SCHEME))
+        .then_some("There is no note with this name.");
+    if let Some(remark) = note.and_then(|n| n.remark).or(unknown) {
+        col = col.push(text(remark).size(typ.body_size * 0.85).color(pal.muted));
+    }
+    let pal = *pal;
+    container(col)
+        .padding(CALLOUT_PADDING)
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            border: iced::Border {
+                color: pal.rule,
+                width: 1.0,
+                radius: crate::theme::radius::MD.into(),
+            },
+            text_color: Some(pal.fg),
             ..Default::default()
         })
         .into()

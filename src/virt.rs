@@ -39,6 +39,7 @@ pub fn block_air(b: &Block) -> f32 {
         | Block::Table { .. }
         | Block::Diagram { .. }
         | Block::Image { .. }
+        | Block::Embed { .. }
         | Block::Blockquote(_) => FRAMED_AIR,
         Block::Callout { kind, .. } if kind != "footnote" => FRAMED_AIR,
         Block::Rule => 12.0,
@@ -64,6 +65,10 @@ fn estimate_content(b: &Block) -> f32 {
         Block::List { items, .. } => items.iter().map(estimate_item).sum::<f32>(),
         Block::Table { rows, .. } => (rows.len() as f32 + 1.0) * TABLE_ROW_PX,
         Block::Rule => 1.0,
+        Block::Embed { note, .. } => {
+            let blocks = note.iter().flat_map(|n| &n.blocks);
+            LINE_PX + BLOCK_GAP_PX + blocks.map(estimate_height).sum::<f32>()
+        }
         Block::Callout { blocks, fold, .. } => {
             let head = LINE_PX + BLOCK_GAP_PX;
             if *fold == Some(true) {

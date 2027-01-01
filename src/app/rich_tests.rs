@@ -1833,13 +1833,13 @@ fn note_syntax_app_callout_rows_share_a_box() {
 fn note_syntax_app_no_block_in_a_callout_is_left_out() {
     use crate::app::rich::EmbedAst;
     for (src, want) in [
-        ("> [!note] Title\n> Text $x$\n", vec![1]),
-        ("> [!note]\n> Text $x$\n>\n> More $y$\n", vec![1, 2]),
-        ("> [!note] Title\n>\n> Text $x$\n", vec![1]),
-        ("> > [!note] Title\n> > Text $x$\n", vec![1]),
+        ("> [!note] Title\n> Text x~b~\n", vec![1]),
+        ("> [!note]\n> Text x~b~\n>\n> More y~b~\n", vec![1, 2]),
+        ("> [!note] Title\n>\n> Text x~b~\n", vec![1]),
+        ("> > [!note] Title\n> > Text x~b~\n", vec![1]),
         ("> > [!note]- Title\n> > Body\n", vec![0]),
         (
-            "> a\n>\n> > [!note]- Title\n> > Body\n>\n> b $x$\n>\n> - c\n",
+            "> a\n>\n> > [!note]- Title\n> > Body\n>\n> b x~b~\n>\n> - c\n",
             vec![1, 3],
         ),
         ("- a\n\n  > [!note]- Title\n  > Body\n", vec![1]),
@@ -8635,4 +8635,33 @@ fn rich_past_image_click_below_the_last_image() {
     h.click(Point::new(r.x + 30.0, r.y + r.height + 60.0));
     h.type_text("x");
     assert_eq!(rd(&h.app).doc.markdown(), "Top\n\n![a](a.png)\n\nx\n");
+}
+
+#[test]
+fn rich_a_double_click_on_a_formula_edits_its_tex() {
+    // In a paragraph, and in a table's first body cell.
+    for (src, row, y) in [
+        ("$abcdefghijkl^2$ is it\n", "is it", 0.5),
+        ("| A |\n|---|\n| $abcdefghijkl^2$ |\n", "A", 0.75),
+    ] {
+        let mut h = H::new(src);
+        let r = h.row_rect(row_with(&h.app, row));
+        let p = Point::new(r.x + 42.0, r.y + r.height * y);
+        // Both in one go: a slow machine must not make two clicks of them.
+        let press = || Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let release = || Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+        let moved = Event::Mouse(mouse::Event::CursorMoved { position: p });
+        h.send(p, vec![moved, press(), release(), press(), release()]);
+        assert_eq!(h.app.rich_link_field(), Some("abcdefghijkl^2"), "{src}");
+        // `$y\$` is no formula: the field stays open.
+        let _ = h.app.update(Message::RichLinkInput("y\\".into()));
+        let _ = h.app.update(Message::RichLinkSubmit);
+        assert!(h.app.rich_link_field().is_some(), "{src}");
+        let _ = h.app.update(Message::RichLinkInput("y_1".into()));
+        let _ = h.app.update(Message::RichLinkSubmit);
+        assert_eq!(
+            rd(&h.app).doc.markdown(),
+            src.replace("abcdefghijkl^2", "y_1")
+        );
+    }
 }

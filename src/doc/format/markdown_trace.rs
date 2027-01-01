@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use super::markdown_spell::{char_sources, Place};
+use super::markdown_spell::{char_sources, Place, Shape};
 use super::Traced;
 use crate::doc::model::{Kind, Node};
 use crate::doc::rich::Rich;
@@ -23,6 +23,7 @@ pub(super) fn trace(node: &Node, written: &str) -> Vec<Traced> {
                 .filter(|(i, _)| *i != 1)
                 .map(|(_, l)| l);
             let cells = std::iter::once(&table.head).chain(&table.rows);
+            let place = Place::cell(node.syntax.refs.as_deref());
             let mut out = Vec::new();
             for row in cells {
                 let Some(line) = rows.next() else { break };
@@ -30,7 +31,7 @@ pub(super) fn trace(node: &Node, written: &str) -> Vec<Traced> {
                 for (k, rich) in row.iter().enumerate() {
                     let cell = at.get(k).cloned().unwrap_or(line.len()..line.len());
                     let cell = line.start + cell.start..line.start + cell.end;
-                    out.push(trace_cell(rich, written, cell));
+                    out.push(trace_cell(rich, written, cell, place));
                 }
             }
             out
@@ -68,7 +69,7 @@ fn trace_text(node: &Node, rich: &Rich, written: &str) -> Option<Traced> {
     let start = heads.first().map_or_else(
         || {
             let first = lines(written).next().unwrap_or(0..0);
-            if place == Place::Atx {
+            if place.shape == Shape::Atx {
                 first.end
             } else {
                 first.end.max(node.syntax.opener.len()).min(written.len())
@@ -119,7 +120,7 @@ fn trace_code(text: &str, written: &str, skip: usize) -> Traced {
     }
 }
 
-fn trace_cell(rich: &Rich, written: &str, cell: Range<usize>) -> Traced {
+fn trace_cell(rich: &Rich, written: &str, cell: Range<usize>, place: Place<'_>) -> Traced {
     let raw = &written[cell.clone()];
     let body = raw.trim();
     let start = if body.is_empty() {
@@ -128,7 +129,7 @@ fn trace_cell(rich: &Rich, written: &str, cell: Range<usize>) -> Traced {
     } else {
         cell.start + raw.len() - raw.trim_start().len()
     };
-    let chars = super::markdown_spell::sources_in(rich, body, Place::Cell).unwrap_or_default();
+    let chars = super::markdown_spell::sources_in(rich, body, place).unwrap_or_default();
     Traced {
         start,
         chars: chars

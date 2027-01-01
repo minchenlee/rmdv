@@ -344,7 +344,7 @@ const DOLLAR_MARKER: char = '\u{1}';
 /// restores the `$`. Replacing one byte with one byte keeps every source
 /// offset (goto, search, edit-mode sync) identical, unlike inserting `\`.
 /// Each pass masks at least one `$`, so the loop ends; it is capped anyway.
-fn mask_currency_dollars<'a>(
+pub(crate) fn mask_currency_dollars<'a>(
     cooked: std::borrow::Cow<'a, str>,
     opts: Options,
 ) -> (std::borrow::Cow<'a, str>, Option<char>) {
@@ -950,6 +950,8 @@ fn fmt_block_for_hash<H: Hasher>(b: &Block, h: &mut H) {
                 fmt_block_for_hash(x, h);
             }
         }
+        // Its note is not the document's.
+        Block::Embed { title, .. } => title.iter().for_each(|i| fmt_inline(i, h)),
     }
 }
 
@@ -2378,6 +2380,7 @@ fn cell_content(blocks: Vec<Block>) -> Vec<Inline> {
                 lines
             }
             Block::Blockquote(blocks) | Block::Callout { blocks, .. } => cell_content(blocks),
+            Block::Embed { title, .. } => title,
             Block::Table { headers, rows, .. } => {
                 let mut lines = Vec::new();
                 for row in std::iter::once(headers).chain(rows) {
@@ -2603,6 +2606,13 @@ fn enrich_block(b: Block, loc: Option<&mut BlockLoc>) -> Vec<Block> {
     use crate::compat::enrich_inlines;
     match b {
         Block::Paragraph(inlines) => {
+            if let Some(notes) = crate::compat::embedded_notes(&inlines) {
+                let embed = |link| Block::Embed {
+                    title: vec![link],
+                    note: None,
+                };
+                return notes.into_iter().map(embed).collect();
+            }
             let (blocks, images) = split_images(enrich_inlines(inlines));
             let mut blocks: Vec<Block> = blocks
                 .into_iter()

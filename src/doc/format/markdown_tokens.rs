@@ -10,8 +10,13 @@ use std::sync::Arc;
 
 use pulldown_cmark::{Event as Md, Tag};
 
-use crate::compat::{opens_footnote, split_wikilinks, WikiPiece, WIKI_SCHEME};
-use crate::doc::rich::{Marks, Rich};
+use super::markdown_parse::formula_text;
+use super::Typed;
+
+use super::markdown_parse::embed_text;
+use crate::compat::{is_image_url, opens_footnote, split_wikilinks, WikiPiece, WIKI_SCHEME};
+use crate::doc::model::Refs;
+use crate::doc::rich::{LinkBy, LinkForm, Marks, Rich};
 
 /// Start of the address of a footnote or a block (`#^1`).
 const NOTE_SCHEME: &str = "#^";
@@ -21,6 +26,8 @@ const NOTE_SCHEME: &str = "#^";
 pub(super) struct Shown {
     pub(super) text: String,
     pub(super) link: Option<String>,
+    /// The link asks for the content of its note (`![[Note]]`).
+    pub(super) embed: bool,
     /// Where `text` stands in the token, character by character.
     label: Option<Range<usize>>,
 }
@@ -239,7 +246,13 @@ fn found_at(text: &str, at: usize, in_link: bool, follows: bool) -> Option<Found
     let before = text[..at].chars().next_back();
     match rest.as_bytes()[0] {
         b'!' if rest.starts_with("![[") && !in_link => {
-            wiki(&rest[1..]).map(|(len, _)| Found::Reader(len + 1))
+            let (len, mut shown) = wiki(&rest[1..])?;
+            if shown.link.as_deref().is_some_and(is_image_url) {
+                return Some(Found::Reader(len + 1));
+            }
+            shown.embed = true;
+            shown.label = shown.label.map(|l| l.start + 1..l.end + 1);
+            Some(Found::Token(len + 1, shown))
         }
         b'^' if rest.starts_with("^[") && !in_link => {
             let opens = if at == 0 {
@@ -274,6 +287,7 @@ fn found_at(text: &str, at: usize, in_link: bool, follows: bool) -> Option<Found
                 let shown = Shown {
                     text: format!("[{label}]"),
                     link: Some(format!("{NOTE_SCHEME}{label}")),
+                    embed: false,
                     label: None,
                 };
                 return Some(Found::Token(len, shown));
@@ -317,6 +331,7 @@ fn plain_shown(text: &str) -> Shown {
     Shown {
         text: text.to_string(),
         link: None,
+        embed: false,
         label: None,
     }
 }
@@ -354,6 +369,7 @@ fn wiki(s: &str) -> Option<(usize, Shown)> {
     let shown = Shown {
         text: label,
         link: Some(url),
+        embed: false,
         label: place,
     };
     Some((len, shown))
@@ -379,7 +395,7 @@ fn pair_marks(items: &mut [Item<'_, '_>]) {
             c.is_some_and(|c| !c.is_whitespace())
         }
         Some(Item::Token { .. }) => true,
-        Some(Item::Event(Md::Code(_), _)) => true,
+        Some(Item::Event(Md::Code(_) | Md::InlineMath(_), _)) => true,
         Some(Item::Event(Md::Start(_), _)) => !before,
         Some(Item::Event(Md::End(_), _)) => before,
         _ => false,
@@ -469,15 +485,151 @@ pub(super) fn fit_notes(rich: &mut Rich) {
             let own = format!("[^{label}]");
             (note_ref(&own) == Some(own.len())).then(|| (at, label.to_string()))
         });
-        rich.apply(r.clone(), |m| m.link = None);
+        rich.apply(r.clone(), |m| m.set_link(None));
         if let Some((at, label)) = note {
             let start = r.start + at;
             let url: Arc<str> = format!("{NOTE_SCHEME}{label}").into();
             rich.apply(start..start + label.len() + 2, |m| {
-                m.link = Some(url.clone())
+                m.set_link(Some(url.clone()))
             });
         }
     }
+}
+
+/// Makes each formula one piece of one style, and what is no longer the
+/// whole of one plain text.
+pub(super) fn fit_formulas(rich: &mut Rich) {
+    type Runs = Vec<(Range<usize>, Marks)>;
+    // Each stretch of one formula, with the runs in it. Two of the same
+    // side by side (`$x$$x$`) are one stretch.
+    let mut spans: Vec<(Range<usize>, Runs)> = Vec::new();
+    for (r, m) in rich.runs().filter(|(_, m)| m.math.is_some()) {
+        match spans.last_mut() {
+            Some((last, runs)) if last.end == r.start && runs[0].1.math == m.math => {
+                last.end = r.end;
+                runs.push((r, m.clone()));
+            }
+            _ => spans.push((r.clone(), vec![(r, m.clone())])),
+        }
+    }
+    for (span, runs) in spans {
+        let shown = runs[0].1.math.as_deref().and_then(formula_text);
+        let broken = rich.breaks().iter().any(|b| span.contains(b))
+            || rich.hard_breaks().iter().any(|h| span.contains(&h.0));
+        let text = &rich.text()[span.clone()];
+        let shown = shown.filter(|s| {
+            let times = text.len() / s.len();
+            !broken && s.repeat(times) == *text
+        });
+        let Some(shown) = shown else {
+            rich.apply(span, |m| {
+                m.math = None;
+                m.twin = false;
+            });
+            continue;
+        };
+        for (k, at) in span.clone().step_by(shown.len()).enumerate() {
+            let piece = at..at + shown.len();
+            let of = runs.partition_point(|(r, _)| r.end <= at);
+            let mut m = runs[of].1.clone();
+            m.code = false;
+            m.twin = k % 2 == 1;
+            if runs[of] != (piece.clone(), m.clone()) {
+                rich.apply(piece, |x| *x = m.clone());
+            }
+        }
+    }
+}
+
+/// Links whose definition is not in the file, or says something else there,
+/// name their address themselves. The address of `<url>` follows its text.
+pub(super) fn fit_links(rich: &mut Rich, refs: Option<&Refs>) {
+    if rich.runs().all(|(_, m)| m.form.is_none()) {
+        return;
+    }
+    let mut links: Vec<(Range<usize>, Marks, bool)> = Vec::new();
+    for (r, m) in rich.runs() {
+        match links.last_mut() {
+            Some((last, of, one))
+                if last.end == r.start && of.link == m.link && of.form == m.form =>
+            {
+                last.end = r.end;
+                *one = false;
+            }
+            _ => links.push((r, m.clone(), true)),
+        }
+    }
+    for (r, m, one) in links {
+        let (Some(url), Some(form)) = (&m.link, &m.form) else {
+            continue;
+        };
+        if form.by == LinkBy::Auto {
+            let text = &rich.text()[r.clone()];
+            if text != &**url && url.strip_prefix("mailto:") != Some(text) {
+                let to = auto_url(text).map(Arc::<str>::from);
+                rich.apply(r, |m| match &to {
+                    Some(to) => m.link = Some(to.clone()),
+                    None => m.form = None,
+                });
+            }
+            continue;
+        }
+        if form.by == LinkBy::Embed {
+            // `![[Note|text]]` has one style, on one line.
+            let text = &rich.text()[r.clone()];
+            let one = one
+                && !m.code
+                && !rich.breaks().iter().any(|b| r.contains(b))
+                && !rich.hard_breaks().iter().any(|h| r.contains(&h.0));
+            let written = written_link(url, text, false).filter(|_| one);
+            let reads =
+                written.is_some_and(|w| embed_text(&format!("!{w}")).as_deref() == Some(text));
+            if !reads {
+                rich.apply(r, |m| m.form = None);
+            }
+            continue;
+        }
+        let Some(label) = form.label() else {
+            continue;
+        };
+        let known = refs
+            .and_then(|refs| refs.get(label))
+            .is_some_and(|to| to.url == *url && to.title == form.title);
+        if !known {
+            let plain = (!form.title.is_empty()).then(|| {
+                Arc::new(LinkForm {
+                    title: form.title.clone(),
+                    by: LinkBy::Url,
+                })
+            });
+            rich.apply(r, |m| m.form = plain.clone());
+        }
+    }
+}
+
+/// Where `<text>` leads, when that is a link.
+pub(super) fn auto_url(text: &str) -> Option<String> {
+    let plain = |c: char| !(c.is_whitespace() || c.is_control() || matches!(c, '<' | '>'));
+    if !text.chars().all(plain) {
+        return None;
+    }
+    if let Some((scheme, _)) = text.split_once(':') {
+        let ok = (2..=32).contains(&scheme.len())
+            && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && (scheme.chars()).all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c));
+        return ok.then(|| text.to_string());
+    }
+    let (name, host) = text.split_once('@')?;
+    let label = |l: &str| {
+        !l.is_empty()
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    };
+    let ok = !name.is_empty()
+        && (name.chars()).all(|c| c.is_ascii_alphanumeric() || ".!#$%&'*+/=?^_`{|}~-".contains(c))
+        && host.split('.').all(label);
+    ok.then(|| format!("mailto:{text}"))
 }
 
 /// `rich` starts with the label of a footnote and a colon: written, it is
@@ -544,15 +696,35 @@ pub(super) fn could_be_token(rest: &str, prev: Option<char>) -> bool {
 
 /// A token that ends at byte `caret` of `text`, just typed: where it starts
 /// and what it shows.
-pub(super) fn typed(text: &str, caret: usize) -> Option<(usize, Shown)> {
-    if !matches!(text[..caret].chars().next_back()?, ']' | ':' | '~') {
-        return None;
+pub(super) fn typed(text: &str, caret: usize, refs: Option<&Refs>) -> Option<Typed> {
+    let as_typed = |start: usize, shown: Shown| Typed {
+        start,
+        text: shown.text,
+        link: shown.link,
+        form: shown.embed.then(|| LinkForm {
+            title: String::new(),
+            by: LinkBy::Embed,
+        }),
+        math: None,
+    };
+    match text[..caret].chars().next_back()? {
+        '$' => return typed_formula(text, caret),
+        ']' => {
+            let link = refs.and_then(|refs| typed_reference(text, caret, refs));
+            if link.is_some() {
+                return link;
+            }
+        }
+        ':' | '~' => {}
+        _ => return None,
     }
     let mut at = 0;
     while let Some(k) = text[at..caret].find(['[', '!', '^', ':', '~']) {
         at += k;
         at += match found_at(text, at, false, false) {
-            Some(Found::Token(len, shown)) if at + len == caret => return Some((at, shown)),
+            Some(Found::Token(len, shown)) if at + len == caret => {
+                return Some(as_typed(at, shown))
+            }
             Some(Found::Token(len, _) | Found::Reader(len)) => len,
             _ => 1,
         };
@@ -561,4 +733,65 @@ pub(super) fn typed(text: &str, caret: usize) -> Option<(usize, Shown)> {
         }
     }
     None
+}
+
+/// `[text][label]` or `[label][]` that ends at `caret`, with a definition
+/// for the label.
+fn typed_reference(text: &str, caret: usize, refs: &Refs) -> Option<Typed> {
+    let (head, label) = text[..caret].strip_suffix(']')?.rsplit_once('[')?;
+    let (before, shown) = head.strip_suffix(']')?.rsplit_once('[')?;
+    let plain = |s: &str| !s.contains(['[', ']', '\\', '|', '\n']);
+    if shown.trim().is_empty() || !plain(shown) || !plain(label) || before.ends_with(['!', '\\']) {
+        return None;
+    }
+    let (label, by) = if label.is_empty() {
+        (shown, LinkBy::Collapsed(shown.to_string()))
+    } else {
+        (label, LinkBy::Label(label.to_string()))
+    };
+    let to = refs.get(label)?;
+    Some(Typed {
+        start: before.len(),
+        text: shown.to_string(),
+        link: Some(to.url.to_string()),
+        form: Some(LinkForm {
+            title: to.title.clone(),
+            by,
+        }),
+        math: None,
+    })
+}
+
+/// `$x^2$` that ends at `caret`. Two prices are no formula.
+fn typed_formula(text: &str, caret: usize) -> Option<Typed> {
+    let (before, tex) = text[..caret].strip_suffix('$')?.rsplit_once('$')?;
+    if before.ends_with(['$', '\\'])
+        || text[caret..].starts_with(|c: char| c == '$' || c.is_ascii_digit())
+        || tex.starts_with(char::is_whitespace)
+        || tex.ends_with(|c: char| c.is_whitespace() || "\\-+/~,;:(<>".contains(c))
+        || !tex.contains(|c: char| c.is_alphabetic() || c == '\\')
+        || !crate::compat::reads_as_math(tex)
+    {
+        return None;
+    }
+    let math = format!("${tex}$");
+    Some(Typed {
+        start: before.len(),
+        text: formula_text(&math)?,
+        link: None,
+        form: None,
+        math: Some(math),
+    })
+}
+
+/// The leaf is nothing but `![[Note]]`, or several of them: the reader draws
+/// the notes in its place.
+pub(super) fn only_embeds(rich: &Rich) -> bool {
+    let embed = |m: &Marks| m.form.as_deref().is_some_and(|f| f.by == LinkBy::Embed);
+    let mut found = false;
+    rich.runs().all(|(r, m)| {
+        let it = embed(m);
+        found |= it;
+        it || rich.text()[r].chars().all(char::is_whitespace)
+    }) && found
 }

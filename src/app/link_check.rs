@@ -187,6 +187,7 @@ fn collect_block_urls(b: &Block, out: &mut HashSet<String>) {
             collect_inline_urls(inlines, out)
         }
         Block::Blockquote(blocks) => blocks.iter().for_each(|b| collect_block_urls(b, out)),
+        Block::Embed { title, .. } => collect_inline_urls(title, out),
         Block::Callout { title, blocks, .. } => {
             collect_inline_urls(title, out);
             blocks.iter().for_each(|b| collect_block_urls(b, out));
