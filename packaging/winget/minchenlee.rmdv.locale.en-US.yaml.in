@@ -15,7 +15,7 @@ Description: |-
   rmdv opens Markdown files and folders in a native window, with no browser engine and no account.
   Click into the page and type; the file stays plain Markdown.
   It draws Mermaid and Graphviz diagrams, LaTeX math, highlighted code and mind maps, searches a whole folder, and marks what changed since you last read a file.
-  PDF files are not supported on Windows.
+  PDF files that contain text open as pages too.
 Moniker: rmdv
 Tags:
 - editor
