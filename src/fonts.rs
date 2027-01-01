@@ -23,10 +23,13 @@
 //! fallback (Arial Unicode MS on macOS, which has no bold), so a bold
 //! Simplified heading mixes weights and baselines. `NotoSansSC-{Regular,Bold}.otf`
 //! are static Noto Sans SC 400/700 (SIL OFL 1.1, see
-//! `assets/fonts/NotoSansSC-OFL.txt`) subset to exactly those 3078 hanzi, with
-//! the same vertical metrics as the TC face. [`cjk_segments`] sets a character
-//! in [`CJK_SC_FAMILY`] only when the SC face has it; everything else stays in
-//! [`CJK_FAMILY`], so Traditional text keeps its TC glyph forms.
+//! `assets/fonts/NotoSansSC-OFL.txt`) with the same vertical metrics as the TC
+//! face, subset by `scripts/build-sc-fonts.py` to those 3078 hanzi, the 1683
+//! GB2312 hanzi that the TC face has in another shape (芯, 片, 骨 …), and the
+//! stops that Simplified Chinese sets in the corner, not the middle.
+//! [`cjk_segments`] picks the face: with Traditional shapes a character is
+//! set in [`CJK_SC_FAMILY`] only when the TC face lacks it; with Simplified
+//! shapes ([`HanziShapes`]), whenever the SC face has it.
 //!
 //! `RmdvCJKPunct-{Regular,Bold}.ttf` hold only the fullwidth brackets and
 //! stops, at their own code points, with the half-width shapes of the
@@ -35,6 +38,12 @@
 //! that [`squeeze_segments`] marks as narrow is set in this family, so the
 //! text itself never changes. cosmic-text shapes every punctuation mark as
 //! its own word, so OpenType pair kerning cannot do this.
+//! `RmdvCJKPunctSC-{Regular,Bold}.ttf` are the same with Simplified stops.
+
+use iced::advanced::graphics::text::cosmic_text::{
+    fontdb,
+    skrifa::{raw::TableProvider, FontRef, MetadataProvider},
+};
 
 const TC_REGULAR: &[u8] = include_bytes!("assets/fonts/NotoSansTC-Regular.ttf");
 const SC_REGULAR: &[u8] = include_bytes!("assets/fonts/NotoSansSC-Regular.otf");
@@ -44,7 +53,7 @@ const MONO_REGULAR: &[u8] = include_bytes!("assets/fonts/JetBrainsMono-Regular.o
 /// fonts may hold none that a drawing asks for, nor any with hanzi.
 pub const DRAWING: [&[u8]; 4] = [TC_REGULAR, SC_REGULAR, UI_REGULAR, MONO_REGULAR];
 
-pub const BUNDLED: [&[u8]; 13] = [
+pub const BUNDLED: [&[u8]; 15] = [
     UI_REGULAR,
     include_bytes!("assets/fonts/Inter-Medium.ttf"),
     include_bytes!("assets/fonts/Inter-SemiBold.ttf"),
@@ -57,10 +66,126 @@ pub const BUNDLED: [&[u8]; 13] = [
     include_bytes!("assets/fonts/NotoSansSC-Bold.otf"),
     include_bytes!("assets/fonts/RmdvCJKPunct-Regular.ttf"),
     include_bytes!("assets/fonts/RmdvCJKPunct-Bold.ttf"),
+    include_bytes!("assets/fonts/RmdvCJKPunctSC-Regular.ttf"),
+    include_bytes!("assets/fonts/RmdvCJKPunctSC-Bold.ttf"),
     // Inline math (`$…$`) is set in it: real math italic, upright digits
     // and operators that match display math, which iced_math draws in it.
     include_bytes!("assets/fonts/LatinModernMath.otf"),
 ];
+
+/// Which shapes hanzi take that Simplified and Traditional Chinese share but
+/// draw differently (Settings → Chinese characters).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HanziShapes {
+    /// As the system's preferred languages ask.
+    #[default]
+    Auto,
+    Simplified,
+    Traditional,
+}
+
+impl HanziShapes {
+    pub const ALL: [HanziShapes; 3] = [
+        HanziShapes::Auto,
+        HanziShapes::Simplified,
+        HanziShapes::Traditional,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HanziShapes::Auto => "Auto",
+            HanziShapes::Simplified => "Simplified",
+            HanziShapes::Traditional => "Traditional",
+        }
+    }
+
+    /// The next choice in the direction of `dir`, without wrapping.
+    pub fn step(self, dir: i32) -> HanziShapes {
+        let i = Self::ALL.iter().position(|s| *s == self).unwrap_or(0) as i32;
+        Self::ALL[(i + dir.signum()).clamp(0, 2) as usize]
+    }
+
+    fn simplified(self) -> bool {
+        match self {
+            HanziShapes::Auto => {
+                static SYSTEM: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                *SYSTEM.get_or_init(|| prefers_simplified(sys_locale::get_locales()))
+            }
+            HanziShapes::Simplified => true,
+            HanziShapes::Traditional => false,
+        }
+    }
+}
+
+/// Whether the first Chinese language in `locales`, the system's languages in
+/// order of preference, is written in Simplified characters. False without
+/// one.
+fn prefers_simplified(locales: impl Iterator<Item = String>) -> bool {
+    for locale in locales {
+        let locale = locale.to_ascii_lowercase();
+        let mut parts = locale.split(['-', '_', '.', '@']);
+        if parts.next() != Some("zh") {
+            continue;
+        }
+        let parts: Vec<&str> = parts.collect();
+        // The script wins over the region: zh-Hans-TW, zh-Hant-CN.
+        if parts.contains(&"hans") {
+            return true;
+        }
+        return !["hant", "tw", "hk", "mo"].iter().any(|p| parts.contains(p));
+    }
+    false
+}
+
+#[cfg(not(test))]
+static SIMPLIFIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+// Tests run side by side, each on its own thread.
+#[cfg(test)]
+thread_local! {
+    static SIMPLIFIED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Sets the shapes that text laid out from now on takes.
+pub fn set_hanzi_shapes(shapes: HanziShapes) {
+    let on = shapes.simplified();
+    #[cfg(not(test))]
+    SIMPLIFIED.store(on, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    SIMPLIFIED.with(|s| s.set(on));
+    faces_changed();
+}
+
+#[cfg(not(test))]
+static FACES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+#[cfg(test)]
+thread_local! {
+    static FACES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Goes up when the faces of documents change, so that text laid out before
+/// is known to be old.
+pub fn faces_version() -> u32 {
+    #[cfg(not(test))]
+    return FACES.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    return FACES.with(std::cell::Cell::get);
+}
+
+fn faces_changed() {
+    #[cfg(not(test))]
+    FACES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    FACES.with(|f| f.set(f.get() + 1));
+}
+
+/// Whether hanzi take their Simplified shapes now.
+pub fn simplified_shapes() -> bool {
+    #[cfg(not(test))]
+    return SIMPLIFIED.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    return SIMPLIFIED.with(std::cell::Cell::get);
+}
 
 /// Adds the bundled faces to the app's fonts. The first use of the font
 /// system scans the system's fonts too, a good part of a cold start, so
@@ -160,8 +285,11 @@ pub const CJK_FAMILY: &str = "Noto Sans TC";
 /// Family name of the half-width punctuation face (same code points).
 pub const PUNCT_FAMILY: &str = "rmdv CJK Punct";
 
-/// Family name of the bundled Simplified face (Noto Sans SC). It holds only
-/// the GB2312 hanzi that the [`CJK_FAMILY`] face lacks.
+/// Family name of [`PUNCT_FAMILY`] with the stops of Simplified Chinese.
+pub const PUNCT_SC_FAMILY: &str = "rmdv CJK Punct SC";
+
+/// Family name of the bundled Simplified face (Noto Sans SC). It holds the
+/// GB2312 hanzi that the [`CJK_FAMILY`] face lacks or draws differently.
 pub const CJK_SC_FAMILY: &str = "Noto Sans SC";
 
 /// The bundled face a CJK segment is set in.
@@ -169,10 +297,14 @@ pub const CJK_SC_FAMILY: &str = "Noto Sans SC";
 pub enum CjkFace {
     /// [`CJK_FAMILY`]: Noto Sans TC, the default CJK face.
     Tc,
-    /// [`CJK_SC_FAMILY`]: Simplified hanzi that the TC face lacks.
+    /// [`CJK_SC_FAMILY`]: Simplified hanzi.
     Sc,
     /// [`PUNCT_FAMILY`]: squeezed (half-width) brackets and stops.
     Punct,
+    /// [`PUNCT_SC_FAMILY`]: the same beside Simplified shapes.
+    PunctSc,
+    /// The font picked in Settings → Chinese font, at the weight it has.
+    Picked(&'static str, u16),
 }
 
 impl CjkFace {
@@ -181,39 +313,64 @@ impl CjkFace {
             CjkFace::Tc => CJK_FAMILY,
             CjkFace::Sc => CJK_SC_FAMILY,
             CjkFace::Punct => PUNCT_FAMILY,
+            CjkFace::PunctSc => PUNCT_SC_FAMILY,
+            CjkFace::Picked(family, _) => family,
         }
+    }
+
+    /// The weight to ask for: the bundled faces have regular and bold.
+    pub fn weight(self, bold: bool) -> u16 {
+        match self {
+            CjkFace::Picked(_, weight) => weight,
+            _ if bold => BOLD,
+            _ => REGULAR,
+        }
+    }
+
+    /// The Iced font of this face.
+    pub fn font(self, bold: bool) -> iced::Font {
+        font(self.family(), self.weight(bold))
     }
 }
 
 /// Sorted code points that `font` maps to a glyph (its cmap).
 fn codepoints(font: &[u8]) -> Vec<u32> {
-    use iced::advanced::graphics::text::cosmic_text::skrifa::{FontRef, MetadataProvider};
-    let mut out: Vec<u32> = FontRef::new(font)
-        .map(|f| f.charmap().mappings().map(|(c, _)| c).collect())
-        .unwrap_or_default();
+    FontRef::new(font)
+        .map(|f| codepoints_of(&f))
+        .unwrap_or_default()
+}
+
+fn codepoints_of(font: &FontRef<'_>) -> Vec<u32> {
+    let mut out: Vec<u32> = font.charmap().mappings().map(|(c, _)| c).collect();
     out.sort_unstable();
     out
 }
 
-/// True when `c` is in the bundled Simplified face. That face holds only
-/// characters the TC face lacks, so these characters go to [`CJK_SC_FAMILY`].
-/// The cmap is read once, on first use (3078 entries).
-pub fn in_sc_face(c: char) -> bool {
-    static SC: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
-    SC.get_or_init(|| codepoints(SC_REGULAR))
-        .binary_search(&(c as u32))
-        .is_ok()
+/// True when `c` is set in the bundled Simplified face: with Simplified
+/// shapes, each character that face has; otherwise only those the TC face
+/// lacks. The cmaps are read once, on first use.
+fn in_sc_face(c: char, simplified: bool) -> bool {
+    static SC: std::sync::OnceLock<[Vec<u32>; 2]> = std::sync::OnceLock::new();
+    let [all, only] = SC.get_or_init(|| {
+        let (all, tc) = (codepoints(SC_REGULAR), codepoints(TC_REGULAR));
+        let only = all.iter().copied();
+        let only = only.filter(|c| tc.binary_search(c).is_err()).collect();
+        [all, only]
+    });
+    let held = if simplified { all } else { only };
+    held.binary_search(&(c as u32)).is_ok()
 }
 
 /// Split `text` into consecutive segments: `true` for characters that the
-/// Simplified face carries ([`in_sc_face`]). The segments always
+/// Simplified face sets ([`in_sc_face`]). The segments always
 /// concatenate to `text`.
 pub fn sc_segments(text: &str) -> Vec<(&str, bool)> {
+    let simplified = simplified_shapes();
     let mut out: Vec<(&str, bool)> = Vec::new();
     let mut start = 0usize;
     let mut current: Option<bool> = None;
     for (i, c) in text.char_indices() {
-        let sc = in_sc_face(c);
+        let sc = in_sc_face(c, simplified);
         match current {
             Some(flag) if flag != sc => {
                 out.push((&text[start..i], flag));
@@ -230,21 +387,400 @@ pub fn sc_segments(text: &str) -> Vec<(&str, bool)> {
     out
 }
 
-/// Split a CJK run into segments, each with the bundled face it is set in:
-/// squeezed punctuation ([`squeeze_segments`]) in [`CjkFace::Punct`],
-/// Simplified hanzi the TC face lacks in [`CjkFace::Sc`], the rest in
-/// [`CjkFace::Tc`]. The segments always concatenate to `text`.
-pub fn cjk_segments(text: &str) -> Vec<(&str, CjkFace)> {
-    let mut out = Vec::new();
-    for (part, narrow) in squeeze_segments(text) {
-        if narrow {
-            out.push((part, CjkFace::Punct));
-            continue;
+/// Split a CJK run into segments, each with the face it is set in: the
+/// picked Chinese font for what it has ([`set_picked`]); else squeezed
+/// punctuation ([`squeeze_segments`]) in [`CjkFace::Punct`], the characters
+/// of [`sc_segments`] in [`CjkFace::Sc`], the rest in [`CjkFace::Tc`]. The
+/// segments always concatenate to `text`.
+pub fn cjk_segments(text: &str, bold: bool) -> Vec<(&str, CjkFace)> {
+    let punct = if simplified_shapes() {
+        CjkFace::PunctSc
+    } else {
+        CjkFace::Punct
+    };
+    let bundled = |text, out: &mut Vec<_>| {
+        for (part, narrow) in squeeze_segments(text) {
+            if narrow {
+                out.push((part, punct));
+            } else {
+                push_shapes(part, out);
+            }
         }
-        for (sub, sc) in sc_segments(part) {
-            out.push((sub, if sc { CjkFace::Sc } else { CjkFace::Tc }));
+    };
+    in_picked(text, bold, bundled)
+}
+
+/// [`cjk_segments`] for code, which keeps its fullwidth punctuation.
+pub fn code_cjk_segments(text: &str) -> Vec<(&str, CjkFace)> {
+    in_picked(text, false, push_shapes)
+}
+
+fn push_shapes<'a>(text: &'a str, out: &mut Vec<(&'a str, CjkFace)>) {
+    for (part, sc) in sc_segments(text) {
+        out.push((part, if sc { CjkFace::Sc } else { CjkFace::Tc }));
+    }
+}
+
+/// `text` in the picked Chinese font, and what that lacks as `bundled` says.
+fn in_picked<'a>(
+    text: &'a str,
+    bold: bool,
+    bundled: impl Fn(&'a str, &mut Vec<(&'a str, CjkFace)>),
+) -> Vec<(&'a str, CjkFace)> {
+    let mut out = Vec::new();
+    let picked = picked_fonts();
+    let weight = if bold { BOLD } else { REGULAR };
+    match picked.chinese.at(weight) {
+        Some((face, weight)) => {
+            for (part, has) in face.covered(text) {
+                if has {
+                    out.push((part, CjkFace::Picked(face.family, weight)));
+                } else {
+                    bundled(part, &mut out);
+                }
+            }
+        }
+        None => bundled(text, &mut out),
+    }
+    out
+}
+
+/// Split a run without CJK characters into segments, each with the family
+/// and weight it is set in: the picked text font for what it has, else
+/// [`UI_FAMILY`] at `weight`.
+pub fn text_segments(text: &str, weight: u16) -> Vec<(&str, &'static str, u16)> {
+    let picked = picked_fonts();
+    let Some((face, at)) = picked.text.at(weight) else {
+        return vec![(text, UI_FAMILY, weight)];
+    };
+    face.covered(text)
+        .into_iter()
+        .map(|(part, has)| {
+            if has {
+                (part, face.family, at)
+            } else {
+                (part, UI_FAMILY, weight)
+            }
+        })
+        .collect()
+}
+
+/// The font for `text` as a whole in a document's words: the picked text font
+/// when it has every character.
+pub fn text_font(text: &str, weight: u16) -> iced::Font {
+    match text_segments(text, weight)[..] {
+        [(_, family, weight)] => font(family, weight),
+        _ => font(UI_FAMILY, weight),
+    }
+}
+
+/// An Iced font at the nearest of its weights, which are hundreds.
+pub fn font(family: &'static str, weight: u16) -> iced::Font {
+    use iced::font::Weight::*;
+    let weights = [
+        Thin, ExtraLight, Light, Normal, Medium, Semibold, Bold, ExtraBold, Black,
+    ];
+    iced::Font {
+        weight: weights[usize::from(weight / 100).clamp(1, 9) - 1],
+        ..iced::Font::with_name(family)
+    }
+}
+
+pub const REGULAR: u16 = 400;
+pub const SEMIBOLD: u16 = 600;
+pub const BOLD: u16 = 700;
+
+/// What a font is picked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FontSlot {
+    /// Latin, Greek and Cyrillic words.
+    Text,
+    /// Chinese characters, kana and their punctuation.
+    Chinese,
+}
+
+/// A font family of the system, for the font list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Family {
+    /// The name that picks it.
+    pub name: String,
+    /// Its name in its own language, when that is another one.
+    pub local: Option<String>,
+    /// Has the letters of Latin text.
+    pub text: bool,
+    /// Has common hanzi.
+    pub chinese: bool,
+}
+
+/// A family that Settings picked, as the system has it.
+#[derive(Debug)]
+struct Picked {
+    family: &'static str,
+    /// The weights of its upright faces, sorted.
+    weights: Vec<u16>,
+    /// The sorted code points of its regular face.
+    chars: Vec<u32>,
+}
+
+impl Picked {
+    fn find(name: &str) -> Option<Picked> {
+        load();
+        let mut fonts = iced::advanced::graphics::text::font_system()
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        Self::find_in(fonts.raw().db_mut(), name)
+    }
+
+    fn find_in(db: &mut fontdb::Database, name: &str) -> Option<Picked> {
+        let has_name = |f: &&fontdb::FaceInfo| f.families.iter().any(|(n, _)| n == name);
+        let faces: Vec<(fontdb::ID, u16)> = db
+            .faces()
+            .filter(|f| is_upright(f))
+            .filter(has_name)
+            .map(|f| (f.id, f.weight.0))
+            .collect();
+        let (regular, _) = *faces.iter().min_by_key(|(_, w)| w.abs_diff(REGULAR))?;
+        let (chars, range) = db.with_face_data(regular, |data, index| {
+            let font = FontRef::from_index(data, index).ok()?;
+            let range = font.fvar().ok().and_then(|fvar| {
+                let axes = fvar.axes().ok()?;
+                let axis = axes
+                    .iter()
+                    .find(|a| a.axis_tag().to_be_bytes() == *b"wght")?;
+                let whole = |v: f64| v.clamp(0.0, 1000.0) as u16;
+                Some((
+                    whole(axis.min_value().to_f64()),
+                    whole(axis.max_value().to_f64()),
+                ))
+            });
+            Some((codepoints_of(&font), range))
+        })??;
+        let mut weights: Vec<u16> = faces.iter().map(|(_, w)| *w).collect();
+        // A variable font is in the database once, at its default weight, and
+        // cosmic-text takes only a face of the exact weight. It draws a face
+        // at the weight asked for, so an entry for each weight is enough.
+        if let Some((min, max)) = range {
+            for weight in [REGULAR, SEMIBOLD, BOLD] {
+                if (min..=max).contains(&weight) && !weights.contains(&weight) {
+                    let mut face = db.face(regular)?.clone();
+                    face.weight = fontdb::Weight(weight);
+                    db.push_face_info(face);
+                    weights.push(weight);
+                }
+            }
+        }
+        // `iced::Font` only names the hundreds.
+        weights.retain(|w| w % 100 == 0 && (100..=900).contains(w));
+        weights.sort_unstable();
+        weights.dedup();
+        (!weights.is_empty()).then(|| Picked {
+            family: interned(name),
+            weights,
+            chars,
+        })
+    }
+
+    /// The weight to set `want` in. `None` for bold when the family has none:
+    /// the bundled bold shows the emphasis that this family would lose.
+    fn weight(&self, want: u16) -> Option<u16> {
+        let nearest = |w: &&u16| w.abs_diff(want);
+        if want >= SEMIBOLD {
+            return self
+                .weights
+                .iter()
+                .filter(|w| **w >= SEMIBOLD)
+                .min_by_key(nearest)
+                .copied();
+        }
+        self.weights.iter().min_by_key(nearest).copied()
+    }
+
+    /// Split `text` into consecutive segments: `true` for what this family
+    /// draws. Marks and joiners stay with the character before them.
+    fn covered<'a>(&self, text: &'a str) -> Vec<(&'a str, bool)> {
+        let joins = |c: char| matches!(c, '\u{300}'..='\u{36f}' | '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}');
+        let mut out: Vec<(&str, bool)> = Vec::new();
+        let (mut start, mut current) = (0, None);
+        for (i, c) in text.char_indices() {
+            let has = match current {
+                Some(flag) if joins(c) || c == '\n' => flag,
+                _ => self.chars.binary_search(&(c as u32)).is_ok(),
+            };
+            if current.is_some_and(|flag| flag != has) {
+                out.push((&text[start..i], !has));
+                start = i;
+            }
+            current = Some(has);
+        }
+        if let Some(flag) = current {
+            out.push((&text[start..], flag));
+        }
+        out
+    }
+}
+
+fn is_upright(face: &fontdb::FaceInfo) -> bool {
+    face.style == fontdb::Style::Normal && face.stretch == fontdb::Stretch::Normal
+}
+
+/// `iced::Font` holds a name for as long as the app runs. Each name that was
+/// picked is kept once.
+fn interned(name: &str) -> &'static str {
+    static NAMES: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(known) = names.iter().find(|n| **n == name) {
+        return known;
+    }
+    let name: &'static str = Box::leak(name.to_owned().into_boxed_str());
+    names.push(name);
+    name
+}
+
+/// A picked name, and its family when the system has it.
+#[derive(Debug, Default)]
+struct Pick {
+    name: Option<String>,
+    face: Option<Picked>,
+}
+
+impl Pick {
+    fn new(name: Option<&str>) -> Pick {
+        Pick {
+            name: name.map(str::to_owned),
+            face: None,
         }
     }
+
+    fn find(name: Option<&str>) -> Pick {
+        Pick {
+            face: name.and_then(Picked::find),
+            ..Pick::new(name)
+        }
+    }
+
+    /// The family and the weight it sets `want` in.
+    fn at(&self, want: u16) -> Option<(&Picked, u16)> {
+        let face = self.face.as_ref()?;
+        Some((face, face.weight(want)?))
+    }
+}
+
+#[derive(Debug, Default)]
+struct PickedFonts {
+    text: Pick,
+    chinese: Pick,
+}
+
+type Shared = std::sync::Arc<PickedFonts>;
+#[cfg(not(test))]
+static PICKED: std::sync::LazyLock<std::sync::RwLock<Shared>> =
+    std::sync::LazyLock::new(Default::default);
+#[cfg(test)]
+thread_local! {
+    static PICKED: std::cell::RefCell<Shared> = std::cell::RefCell::default();
+}
+
+fn picked_fonts() -> Shared {
+    #[cfg(not(test))]
+    return PICKED.read().unwrap_or_else(|e| e.into_inner()).clone();
+    #[cfg(test)]
+    return PICKED.with(|p| p.borrow().clone());
+}
+
+/// Sets the families that text laid out from now on takes; `None` is the
+/// bundled one. A family that the system lacks counts as `None`. Looks the
+/// families up at once, which locks the font system: layout holds that lock
+/// when it asks for them.
+pub fn set_picked(text: Option<&str>, chinese: Option<&str>) {
+    store_picked(PickedFonts {
+        text: Pick::find(text),
+        chinese: Pick::find(chinese),
+    });
+}
+
+/// [`set_picked`] for an export, which names the families and sets no text:
+/// it does not wait for the scan of the system's fonts.
+pub fn set_picked_names(text: Option<&str>, chinese: Option<&str>) {
+    store_picked(PickedFonts {
+        text: Pick::new(text),
+        chinese: Pick::new(chinese),
+    });
+}
+
+fn store_picked(picked: PickedFonts) {
+    let picked = Shared::new(picked);
+    #[cfg(not(test))]
+    {
+        *PICKED.write().unwrap_or_else(|e| e.into_inner()) = picked;
+    }
+    #[cfg(test)]
+    PICKED.with(|p| *p.borrow_mut() = picked);
+    faces_changed();
+}
+
+/// Whether the system has the family that is picked for `slot`.
+pub fn is_installed(slot: FontSlot) -> bool {
+    let picked = picked_fonts();
+    let pick = match slot {
+        FontSlot::Text => &picked.text,
+        FontSlot::Chinese => &picked.chinese,
+    };
+    pick.face.is_some()
+}
+
+/// The picked names, text first.
+pub fn picked_names() -> [Option<String>; 2] {
+    let picked = picked_fonts();
+    [picked.text.name.clone(), picked.chinese.name.clone()]
+}
+
+/// The system's families that can set text or Chinese, by name. Reads every
+/// font file: not on the UI thread.
+pub fn installed_families() -> Vec<Family> {
+    use iced::advanced::graphics::text::font_system;
+    load();
+    let db = {
+        let mut fonts = font_system().write().unwrap_or_else(|e| e.into_inner());
+        fonts.raw().db_mut().clone()
+    };
+    families_in(&db)
+}
+
+fn families_in(db: &fontdb::Database) -> Vec<Family> {
+    let bundled: Vec<&str> = db
+        .faces()
+        .filter(|f| matches!(f.source, fontdb::Source::Binary(_)))
+        .filter_map(|f| f.families.first().map(|(n, _)| n.as_str()))
+        .collect();
+    let mut out: std::collections::BTreeMap<String, Family> = Default::default();
+    for face in db.faces().filter(|f| is_upright(f)) {
+        let Some((name, _)) = face.families.first() else {
+            continue;
+        };
+        // A dot marks a font that macOS keeps to itself.
+        if name.starts_with('.') || bundled.contains(&name.as_str()) || out.contains_key(name) {
+            continue;
+        }
+        let has = db.with_face_data(face.id, |data, index| {
+            let map = FontRef::from_index(data, index).ok()?;
+            let map = map.charmap();
+            Some(["AZaz09.", "的一人"].map(|all| all.chars().all(|c| map.map(c).is_some())))
+        });
+        if let Some(Some([text, chinese])) = has {
+            if text || chinese {
+                let local = face.families.iter().map(|(n, _)| n).find(|n| !n.is_ascii());
+                let family = Family {
+                    name: name.clone(),
+                    local: local.filter(|n| *n != name).cloned(),
+                    text,
+                    chinese,
+                };
+                out.insert(name.clone(), family);
+            }
+        }
+    }
+    let mut out: Vec<Family> = out.into_values().collect();
+    out.sort_by_cached_key(|f| f.name.to_lowercase());
     out
 }
 
@@ -460,7 +996,7 @@ mod tests {
     }
 
     #[test]
-    fn sc_face_holds_only_hanzi_the_tc_face_lacks() {
+    fn sc_face_holds_what_the_tc_face_lacks_or_draws_differently() {
         let faces = bundled_cmaps();
         let cmap = |family: &str, weight: u16| {
             faces
@@ -471,21 +1007,76 @@ mod tests {
         };
         let tc = cmap(super::CJK_FAMILY, 400);
         let sc = cmap(super::CJK_SC_FAMILY, 400);
-        assert_eq!(sc.len(), 3078);
         assert_eq!(cmap(super::CJK_FAMILY, 700), tc);
         assert_eq!(cmap(super::CJK_SC_FAMILY, 700), sc);
-        assert!(sc.iter().all(|c| tc.binary_search(c).is_err()));
-        // in_sc_face reads the same cmap.
-        assert!(sc
-            .iter()
-            .all(|&c| super::in_sc_face(char::from_u32(c).unwrap())));
-        assert!(!super::in_sc_face('段'));
-        assert!(!super::in_sc_face('。'));
+        // 3078 missing hanzi, 1683 with another shape, 8 stops.
+        assert_eq!(sc.len(), 3078 + 1683 + 8);
+        let lacks = sc.iter().filter(|c| tc.binary_search(c).is_err());
+        assert_eq!(lacks.count(), 3078);
+        for c in sc.iter().map(|&c| char::from_u32(c).unwrap()) {
+            assert!(super::in_sc_face(c, true));
+            let in_tc = tc.binary_search(&(c as u32)).is_ok();
+            assert_eq!(super::in_sc_face(c, false), !in_tc, "{c}");
+        }
+        // The same shape in both: always the TC face.
+        assert!(!super::in_sc_face('中', true));
+    }
+
+    #[test]
+    fn simplified_shapes_set_shared_hanzi_and_stops_in_the_sc_faces() {
+        use super::{set_hanzi_shapes, CjkFace::*, HanziShapes};
+        let seg = |t| super::cjk_segments(t, false);
+        assert_eq!(seg("芯片。"), vec![("芯片。", Tc)]);
+        set_hanzi_shapes(HanziShapes::Simplified);
+        assert_eq!(seg("中芯片。"), vec![("中", Tc), ("芯片。", Sc)]);
+        assert_eq!(seg("。「中"), vec![("。", PunctSc), ("「中", Tc)]);
+        set_hanzi_shapes(HanziShapes::Traditional);
+        assert_eq!(seg("中芯片。"), vec![("中芯片。", Tc)]);
+        for weight in [Weight::NORMAL, Weight::BOLD] {
+            for (family, text) in [
+                (super::CJK_SC_FAMILY, "芯片，。、．；：？！"),
+                (super::PUNCT_SC_FAMILY, "」「，。、．"),
+            ] {
+                let faces = shaped_bundled_faces(family, text, weight);
+                assert!(
+                    faces.iter().all(|(f, w)| f == family && *w == weight.0),
+                    "{faces:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_chinese_language_of_the_system_decides_the_shapes() {
+        let simplified =
+            |list: &[&str]| super::prefers_simplified(list.iter().map(|s| s.to_string()));
+        for yes in [
+            &["zh-Hans-CN"][..],
+            &["zh_CN.UTF-8"],
+            &["zh-SG"],
+            &["zh-Hans-TW"],
+            &["zh"],
+            &["en-US", "zh-Hans-US", "zh-Hant-TW"],
+        ] {
+            assert!(simplified(yes), "{yes:?}");
+        }
+        for no in [
+            &[][..],
+            &["en-US", "ja-JP"],
+            &["zh-Hant-TW"],
+            &["zh-TW"],
+            &["zh_HK.UTF-8"],
+            &["zh-Hant-CN"],
+            &["zh-Hant-TW", "zh-Hans-CN"],
+        ] {
+            assert!(!simplified(no), "{no:?}");
+        }
     }
 
     #[test]
     fn cjk_segments_send_simplified_hanzi_missing_from_tc_to_the_sc_face() {
-        use super::{cjk_segments as seg, CjkFace::*};
+        use super::CjkFace::*;
+        let seg = |t| super::cjk_segments(t, false);
         assert_eq!(
             seg("阶段累计耗时"),
             vec![("阶", Sc), ("段累", Tc), ("计", Sc), ("耗", Tc), ("时", Sc)]
@@ -582,5 +1173,94 @@ mod tests {
                 "{families:?}"
             );
         }
+    }
+
+    fn picked(db: &mut fontdb::Database, name: &str) -> super::Picked {
+        super::Picked::find_in(db, name).expect(name)
+    }
+
+    #[test]
+    fn a_variable_font_is_picked_with_its_bold() {
+        let mut db = fontdb::Database::new();
+        db.load_font_source(fontdb::Source::Binary(Arc::new(super::UI_REGULAR)));
+        let name = db.faces().next().unwrap().families[0].0.clone();
+        let face = picked(&mut db, &name);
+        assert_eq!(face.weights, [400, 600, 700]);
+        // Picked again, it adds nothing.
+        let faces = db.len();
+        assert_eq!(picked(&mut db, &name).weights, [400, 600, 700]);
+        assert_eq!(db.len(), faces);
+        // And cosmic-text draws the added weight.
+        let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+        let mut width = |weight| {
+            let mut buffer = Buffer::new(&mut fonts, Metrics::new(16.0, 20.0));
+            let attrs = Attrs::new().family(Family::Name(&name)).weight(weight);
+            buffer.set_text(&mut fonts, "Plain words", &attrs, Shaping::Advanced, None);
+            buffer.shape_until_scroll(&mut fonts, false);
+            let run = buffer.layout_runs().next().unwrap();
+            run.line_w
+        };
+        assert!(width(Weight::BOLD) > width(Weight::NORMAL) + 1.0);
+    }
+
+    #[test]
+    fn a_family_without_bold_leaves_bold_to_the_bundled_font() {
+        let mut db = fontdb::Database::new();
+        db.load_font_source(fontdb::Source::Binary(Arc::new(super::MONO_REGULAR)));
+        let face = picked(&mut db, super::MONO_FAMILY);
+        assert_eq!(face.weight(400), Some(400));
+        assert_eq!(face.weight(600), None);
+        let light_and_bold = super::Picked {
+            weights: vec![300, 700],
+            ..face
+        };
+        assert_eq!(light_and_bold.weight(400), Some(300));
+        assert_eq!(light_and_bold.weight(600), Some(700));
+        assert!(super::Picked::find_in(&mut db, "No Such Font").is_none());
+    }
+
+    #[test]
+    fn picked_fonts_set_what_they_have() {
+        use super::{cjk_segments, code_cjk_segments, set_picked, text_segments, CjkFace::*};
+        set_picked(Some(super::MONO_FAMILY), Some(super::PUNCT_FAMILY));
+        assert_eq!(
+            text_segments("ab 🙂", 400),
+            [("ab ", super::MONO_FAMILY, 400), ("🙂", "Inter", 400)]
+        );
+        // An accent that stands alone stays with its letter.
+        assert_eq!(text_segments("e\u{301}", 400).len(), 1);
+        let stop = |w| Picked(super::PUNCT_FAMILY, w);
+        assert_eq!(
+            cjk_segments("。中", true),
+            [("。", stop(700)), ("中", Tc)],
+            "what the picked font lacks keeps the bundled face"
+        );
+        assert_eq!(code_cjk_segments("。"), [("。", stop(400))]);
+        set_picked(Some("No Such Font"), None);
+        assert_eq!(text_segments("ab", 400), [("ab", "Inter", 400)]);
+        assert!(!super::is_installed(super::FontSlot::Text));
+    }
+
+    #[test]
+    fn the_font_list_leaves_out_the_bundled_fonts() {
+        let mut db = fontdb::Database::new();
+        for face in BUNDLED {
+            db.load_font_source(fontdb::Source::Binary(Arc::new(face)));
+        }
+        assert_eq!(super::families_in(&db), []);
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/assets/fonts");
+        let mut db = fontdb::Database::new();
+        for name in ["NotoSansTC-Regular.ttf", "Inter-Bold.ttf", "lucide.ttf"] {
+            db.load_font_file(file.join(name)).unwrap();
+        }
+        let list = super::families_in(&db);
+        let list: Vec<_> = list
+            .iter()
+            .map(|f| (f.name.as_str(), f.text, f.chinese))
+            .collect();
+        assert_eq!(
+            list,
+            [("Inter", true, false), ("Noto Sans TC", false, true)]
+        );
     }
 }

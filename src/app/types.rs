@@ -54,6 +54,8 @@ pub enum Overlay {
     FileFinder,
     Command,
     ThemePicker,
+    /// Settings → Text font or Chinese font.
+    FontPicker(crate::fonts::FontSlot),
     ImageZoom,
     Shortcuts,
     /// Go to Heading (⌘⇧O).

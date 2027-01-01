@@ -84,6 +84,7 @@ async fn mermaid_families_render_through_the_app_raster_pipeline() {
                 source.to_owned(),
                 palette,
                 "sans-serif".to_owned(),
+                false,
             )
             .await
             .unwrap_or_else(|error| panic!("{name}: {error}"));

@@ -444,7 +444,7 @@ mod tests {
     #[test]
     fn copying_squeezed_cjk_punctuation_gives_the_original_text() {
         let raw = "他說（好」、「是）。";
-        let spans: Vec<_> = crate::fonts::cjk_segments(raw)
+        let spans: Vec<_> = crate::fonts::cjk_segments(raw, false)
             .into_iter()
             .map(|(seg, face)| span(seg.to_string()).font(Font::with_name(face.family())))
             .collect();

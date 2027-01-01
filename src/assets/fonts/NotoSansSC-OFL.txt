@@ -6,7 +6,8 @@ Reserved Font Name 'Source'.
 NotoSansSC-Regular/Bold.otf here are a modified subset of the static
 NotoSansSC-Regular/Bold.otf from https://github.com/notofonts/noto-cjk
 (Sans/SubsetOTF/SC). They hold only the 3078 GB2312 hanzi that the bundled
-Noto Sans TC subset lacks; hinting was dropped (pyftsubset --no-hinting),
+Noto Sans TC subset lacks, the 1683 that it draws in another shape, and 8
+stops (scripts/build-sc-fonts.py); hinting was dropped (pyftsubset --no-hinting),
 like the bundled Noto Sans TC, which has none. The font family name
 'Noto Sans SC' is unchanged; the Reserved Font Name 'Source' is not used.
 They are under the same license.

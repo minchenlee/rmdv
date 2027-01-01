@@ -2,7 +2,7 @@
 //! (indentation, gaps) that makes the surface look like the reader.
 //!
 //! Font choice follows `render::make_span` and `render::for_text_runs`:
-//! `Inter` for Latin text, [`fonts::CJK_FAMILY`] for CJK runs,
+//! `Inter` or the picked text font for Latin text, [`fonts::CJK_FAMILY`] for CJK runs,
 //! [`fonts::PUNCT_FAMILY`] for squeezed CJK punctuation, the monospace family
 //! for inline code. Sizes and line heights follow `render::render_block`.
 
@@ -70,6 +70,8 @@ pub struct SurfaceStyle {
     /// For the syntax colours of code rows (`render::style_color`).
     pub pal: Palette,
     pub typ: Typography,
+    /// [`fonts::faces_version`], so that a change lays the rows out anew.
+    pub faces: u32,
 }
 
 impl SurfaceStyle {
@@ -100,6 +102,7 @@ impl SurfaceStyle {
             added_tint: pal.added_tint(),
             pal: *pal,
             typ: *typ,
+            faces: fonts::faces_version(),
         }
     }
 }
@@ -691,15 +694,11 @@ fn code_line(
                 }
                 return;
             }
-            for (seg, sc) in fonts::sc_segments(part) {
+            for (seg, face) in fonts::code_cjk_segments(part) {
                 let range = off..off + seg.len();
                 off = range.end;
-                let family = if sc {
-                    fonts::CJK_SC_FAMILY
-                } else {
-                    fonts::CJK_FAMILY
-                };
-                attrs.add_span(range, &a.clone().family(ct::Family::Name(family)));
+                let a = a.clone().family(ct::Family::Name(face.family()));
+                attrs.add_span(range, &a.weight(ct::Weight(face.weight(false))));
             }
         });
     }
@@ -724,7 +723,7 @@ fn code_line_sig(
     // signature covers the ending and the colour runs, with a fast mix:
     // it runs for every line of the block on every key (gate 3).
     let mut h = LineSig(line.len() as u64);
-    h.add(u64::from(last));
+    h.add(u64::from(last) | u64::from(style.faces) << 1);
     let end = start + line.len();
     let mut at = runs_at;
     for (len, st) in runs {
@@ -1034,6 +1033,7 @@ fn cell_sig(sp: &RowSpec, style: &SurfaceStyle) -> u64 {
         }
     }
     style.typ.body_size.to_bits().hash(&mut h);
+    style.faces.hash(&mut h);
     h.finish()
 }
 
@@ -1047,16 +1047,20 @@ fn push_runs<'a>(
     spans: &mut Vec<(&'a str, ct::Attrs<'static>)>,
     decos: &mut Vec<SpanDeco>,
 ) {
-    let attrs = |family: ct::Family<'static>, cjk: bool, idx: usize| {
+    let heading = heading && !st.code;
+    // The bundled CJK faces have no semibold; bold is their nearest.
+    let cjk_bold = st.bold || heading;
+    let weight = match (st.bold, heading) {
+        (true, _) => fonts::BOLD,
+        (false, true) => fonts::SEMIBOLD,
+        (false, false) => fonts::REGULAR,
+    };
+    let attrs = |family: ct::Family<'static>, weight: u16, idx: usize| {
         let mut a = base.clone().family(family).metadata(idx);
-        if st.bold || (heading && cjk && !st.code) {
-            a = a.weight(ct::Weight::BOLD);
-        } else if heading && !st.code {
-            a = a.weight(ct::Weight::SEMIBOLD);
-        }
+        a = a.weight(ct::Weight(weight));
         // No bundled face has an italic, so the rasterizer slants the
-        // glyphs (spec 4.4). The flag takes no part in font matching, so a
-        // CJK run keeps its CJK face.
+        // glyphs (spec 4.4), of a picked font too. The flag takes no part in
+        // font matching, so a CJK run keeps its CJK face.
         if st.italic {
             a = a.cache_key_flags(ct::CacheKeyFlags::FAKE_ITALIC);
         }
@@ -1073,19 +1077,21 @@ fn push_runs<'a>(
         underline: st.link.is_some(),
         strike: st.strike,
     };
-    let mut push = |s: &'a str, family: &'static str, cjk: bool| {
-        spans.push((s, attrs(ct::Family::Name(family), cjk, decos.len())));
+    let mut push = |s: &'a str, family: &'static str, weight: u16| {
+        spans.push((s, attrs(ct::Family::Name(family), weight, decos.len())));
         decos.push(deco);
     };
     render::for_text_runs(part, |run, cjk| {
         if cjk {
-            for (seg, face) in fonts::cjk_segments(run) {
-                push(seg, face.family(), true);
+            for (seg, face) in fonts::cjk_segments(run, cjk_bold) {
+                push(seg, face.family(), face.weight(cjk_bold));
             }
         } else if st.code {
-            push(run, fonts::MONO_FAMILY, false);
+            push(run, fonts::MONO_FAMILY, weight);
         } else {
-            push(run, "Inter", false);
+            for (seg, family, weight) in fonts::text_segments(run, weight) {
+                push(seg, family, weight);
+            }
         }
     });
 }

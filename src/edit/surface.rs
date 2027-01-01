@@ -1351,13 +1351,11 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Surface<'_, Messa
                         let font = if role == super::rows::TextRole::Code {
                             crate::fonts::MONO
                         } else {
-                            iced::Font {
-                                weight: match title {
-                                    Some(_) => iced::font::Weight::Bold,
-                                    None => iced::font::Weight::Normal,
-                                },
-                                ..iced::Font::with_name("Inter")
-                            }
+                            let weight = match title {
+                                Some(_) => crate::fonts::BOLD,
+                                None => crate::fonts::REGULAR,
+                            };
+                            crate::fonts::text_font(&hint, weight)
                         };
                         let color = match row.spec.title_icon() {
                             Some(icon) => crate::render::callout_accent(icon, &st.pal),
@@ -2178,13 +2176,14 @@ fn draw_marker(
         _ => {
             let label = text_layout::marker_label(marker).unwrap_or_default();
             let size = st.typ.body_size;
+            let font = crate::fonts::text_font(&label, crate::fonts::REGULAR);
             renderer.fill_text(
                 Text {
                     content: label,
                     bounds: column.size(),
                     size: iced::Pixels(size),
                     line_height: LineHeight::Relative(st.typ.line_height),
-                    font: iced::Font::with_name("Inter"),
+                    font,
                     align_x: Alignment::Default,
                     align_y: iced::alignment::Vertical::Top,
                     shaping: Shaping::Auto,

@@ -1820,6 +1820,7 @@ impl App {
                             source,
                             palette,
                             "JetBrains Mono".into(),
+                            crate::fonts::simplified_shapes(),
                         ),
                         move |result| Message::FullMindmapPreviewDiagramRendered {
                             identity: task_identity.clone(),

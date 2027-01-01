@@ -1119,6 +1119,10 @@ impl App {
                 ])
             }
             Message::SetLineSpacing(spacing) => self.set_line_spacing(spacing),
+            Message::SetHanziShapes(shapes) => self.set_hanzi_shapes(shapes),
+            Message::OpenFontPicker(slot) => self.open_font_picker(slot),
+            Message::FontsListed(families) => self.fonts_listed(families),
+            Message::SetFont(slot, name) => self.set_font(slot, name),
             Message::SetToolbarMode(mode) => self.set_toolbar_mode(mode),
             Message::ToolbarHover(entered) => self.toolbar_hover(entered),
             Message::ToolbarHideAfter(generation) => {
@@ -2976,6 +2980,7 @@ impl App {
                     Overlay::FileFinder => self.filtered_files().len().min(FILE_FINDER_ROW_CAP),
                     Overlay::Command => self.filtered_commands().len(),
                     Overlay::ThemePicker => self.filtered_themes().len(),
+                    Overlay::FontPicker(slot) => self.filtered_fonts(slot).len(),
                     Overlay::FolderPicker => {
                         self.picker.as_ref().map(|p| p.entries.len()).unwrap_or(0)
                     }
@@ -3027,6 +3032,14 @@ impl App {
                     if let Some(t) = themes.get(self.overlay_selected).cloned() {
                         self.overlay = Overlay::None;
                         return Task::done(t.message());
+                    }
+                    Task::none()
+                }
+                Overlay::FontPicker(slot) => {
+                    let fonts = self.filtered_fonts(slot);
+                    if let Some(font) = fonts.into_iter().nth(self.overlay_selected) {
+                        self.overlay = Overlay::None;
+                        return self.set_font(slot, font.name);
                     }
                     Task::none()
                 }

@@ -487,6 +487,8 @@ pub struct App {
     pub full_mindmap_progress: Option<FullMindmapProgress>,
     pub custom_themes: Vec<crate::theme_load::CustomTheme>,
     pub theme_id: crate::theme::ThemeId,
+    /// The system's fonts, once a font list has asked for them.
+    pub(crate) fonts: Option<Vec<crate::fonts::Family>>,
     pub image_cache: ImageCache,
     pub zoom_url: Option<String>,
     pub view_mode: ViewMode,
@@ -945,6 +947,7 @@ impl Default for App {
             full_mindmap_progress: None,
             custom_themes: Vec::new(),
             theme_id: crate::theme::ThemeId::Preset(preset),
+            fonts: None,
             image_cache: ImageCache::default(),
             zoom_url: None,
             view_mode: ViewMode::Rendered,
@@ -2508,6 +2511,7 @@ impl App {
             Overlay::FileFinder => self.filtered_files().len(),
             Overlay::Command => self.filtered_commands().len(),
             Overlay::ThemePicker => self.filtered_themes().len(),
+            Overlay::FontPicker(slot) => self.filtered_fonts(slot).len(),
             Overlay::FolderPicker => self.picker.as_ref().map(|p| p.entries.len()).unwrap_or(0),
             Overlay::Headings | Overlay::Links => self.filtered_jumps().len(),
             Overlay::None | Overlay::ImageZoom | Overlay::Shortcuts => 0,
@@ -2522,9 +2526,11 @@ impl App {
             // FileFinder renders at most FILE_FINDER_ROW_CAP rows; scroll
             // math matches.
             Overlay::FileFinder => (len.min(FILE_FINDER_ROW_CAP), 32.0),
-            Overlay::Command | Overlay::ThemePicker | Overlay::Headings | Overlay::Links => {
-                (len, JUMP_ROW_H)
-            }
+            Overlay::Command
+            | Overlay::ThemePicker
+            | Overlay::FontPicker(_)
+            | Overlay::Headings
+            | Overlay::Links => (len, JUMP_ROW_H),
             Overlay::FolderPicker => (len, 33.0),
             Overlay::None | Overlay::ImageZoom | Overlay::Shortcuts => (0, 32.0),
         };
@@ -2550,6 +2556,8 @@ impl App {
         crate::macos_quit::install();
         crate::system_look::install();
         let mut app = Self::default();
+        crate::fonts::set_hanzi_shapes(app.prefs.hanzi_shapes);
+        app.apply_picked_fonts();
         app.drafts.root = crate::drafts::default_root();
         app.launch_store = crate::launch_guard::default_store();
         let seen = app.open_seen(crate::seen::default_root());
@@ -3299,6 +3307,7 @@ impl App {
     fn prime_diagram_cache(&mut self) -> Task<Message> {
         let theme_id = self.diagram_theme_id;
         let palette = self.palette;
+        let simplified = crate::fonts::simplified_shapes();
         // Editor font carries through to mermaid/dot output for visual parity.
         let font_family = "JetBrains Mono".to_string();
         // Dedupe by hash so duplicate diagram blocks share a single task.
@@ -3363,7 +3372,7 @@ impl App {
                 .put((hash, theme_id), crate::diagram::DiagramState::Pending);
             let ff = font_family.clone();
             tasks.push(Task::perform(
-                crate::diagram::render_blocking_async(kind, source, palette, ff),
+                crate::diagram::render_blocking_async(kind, source, palette, ff, simplified),
                 move |result| Message::DiagramRendered {
                     hash,
                     theme_id,
@@ -3378,12 +3387,12 @@ impl App {
         }
     }
 
-    /// Recompute `diagram_theme_id` from current palette. Returns true iff
-    /// the id changed (i.e. palette actually differs). Callers can skip
-    /// `prime_diagram_cache` when this returns false — palette unchanged
-    /// means existing cache entries are still valid.
+    /// Recompute `diagram_theme_id` from the current palette and shapes of
+    /// hanzi. Returns true iff the id changed. Callers can skip
+    /// `prime_diagram_cache` when this returns false: existing cache entries
+    /// are still valid.
     fn refresh_diagram_theme_id(&mut self) -> bool {
-        let new_id = crate::diagram::theme_id(&self.palette);
+        let new_id = crate::diagram::theme_id(&self.palette, crate::fonts::simplified_shapes());
         if new_id == self.diagram_theme_id {
             false
         } else {
@@ -4664,6 +4673,15 @@ impl App {
                     pal,
                 )
             }
+            Overlay::FontPicker(slot) => font_overlay(
+                slot,
+                &self.overlay_query,
+                self.filtered_fonts(slot),
+                self.overlay_selected,
+                self.picked_font(slot),
+                self.fonts.is_none(),
+                pal,
+            ),
             Overlay::Shortcuts => shortcuts_overlay(pal),
             Overlay::ImageZoom => {
                 // A sharper raster, once made, draws at the inline raster's

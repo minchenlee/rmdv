@@ -90,6 +90,9 @@ rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 # Notes in Big5, GB18030 and other encodings: one guesses, one converts.
 chardetng = "0.1"
 encoding_rs = "0.8"
+# The system's languages, for the shapes of Chinese characters (src/fonts.rs).
+# cosmic-text brings it in too.
+sys-locale = "0.3"
 
 [build-dependencies]
 # Icon, version and manifest of rmdv.exe.

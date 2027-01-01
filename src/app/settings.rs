@@ -2,6 +2,7 @@
 //! relaunch used when a launch-time setting changes.
 
 use super::*;
+use crate::fonts::FontSlot;
 use std::ffi::OsString;
 
 /// One row of the Settings page, top to bottom.
@@ -14,6 +15,9 @@ pub enum SettingsRow {
     GlassOpacity,
     FontSize,
     LineSpacing,
+    TextFont,
+    ChineseFont,
+    HanziShapes,
     Toolbar,
     ReadingWidth,
     SmoothScroll,
@@ -41,6 +45,9 @@ impl SettingsRow {
         rows.extend([
             FontSize,
             LineSpacing,
+            TextFont,
+            ChineseFont,
+            HanziShapes,
             Toolbar,
             ReadingWidth,
             SmoothScroll,
@@ -57,6 +64,23 @@ impl SettingsRow {
         }
         rows.extend([ThemesFolder, PrefsFile]);
         rows
+    }
+}
+
+/// A row of the font list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FontEntry {
+    /// The family it picks; `None` is the bundled one.
+    pub name: Option<String>,
+    pub label: String,
+    /// The family's name in its own language.
+    pub local: Option<String>,
+}
+
+pub(super) fn bundled_font(slot: FontSlot) -> &'static str {
+    match slot {
+        FontSlot::Text => "Default (Inter)",
+        FontSlot::Chinese => "Default (Noto Sans)",
     }
 }
 
@@ -130,6 +154,11 @@ impl App {
             SettingsRow::Glass => Message::SetGlass(self.prefs.glass.next()),
             SettingsRow::FontSize => Message::FontSizeReset,
             SettingsRow::LineSpacing => Message::SetLineSpacing(crate::theme::LineSpacing::Default),
+            SettingsRow::TextFont => Message::OpenFontPicker(FontSlot::Text),
+            SettingsRow::ChineseFont => Message::OpenFontPicker(FontSlot::Chinese),
+            SettingsRow::HanziShapes => {
+                Message::SetHanziShapes(crate::fonts::HanziShapes::default())
+            }
             SettingsRow::ReadingWidth => {
                 Message::SetReadingWidth(crate::theme::ReadingWidth::Default)
             }
@@ -192,6 +221,10 @@ impl App {
                 let next = self.line_spacing.step(dir);
                 (next != self.line_spacing).then_some(Message::SetLineSpacing(next))
             }
+            SettingsRow::HanziShapes => {
+                let next = self.prefs.hanzi_shapes.step(dir);
+                (next != self.prefs.hanzi_shapes).then_some(Message::SetHanziShapes(next))
+            }
             SettingsRow::ReadingWidth => {
                 let next = self.prefs.reading_width.step(dir);
                 (next != self.prefs.reading_width).then_some(Message::SetReadingWidth(next))
@@ -228,7 +261,11 @@ impl App {
             SettingsRow::AutoFocus => {
                 switch(self.prefs.auto_focus_on_nav, Message::ToggleAutoFocusOnNav)
             }
-            SettingsRow::Cli | SettingsRow::ThemesFolder | SettingsRow::PrefsFile => None,
+            SettingsRow::TextFont
+            | SettingsRow::ChineseFont
+            | SettingsRow::Cli
+            | SettingsRow::ThemesFolder
+            | SettingsRow::PrefsFile => None,
         };
         message.map_or_else(Task::none, |m| self.update(m))
     }
@@ -262,6 +299,119 @@ impl App {
             let preview_measure = app.refresh_full_mindmap_preview_heights();
             Task::batch([app.measure_window_heights(), preview_measure])
         })
+    }
+
+    pub(super) fn set_hanzi_shapes(&mut self, shapes: crate::fonts::HanziShapes) -> Task<Message> {
+        if self.prefs.hanzi_shapes == shapes {
+            return Task::none();
+        }
+        self.prefs.hanzi_shapes = shapes;
+        self.save_prefs();
+        crate::fonts::set_hanzi_shapes(shapes);
+        self.image_cache.forget_svg_rasters();
+        self.faces_changed()
+    }
+
+    /// Lay out the document again, in its new faces.
+    fn faces_changed(&mut self) -> Task<Message> {
+        self.keeping_place(|app| {
+            app.height_cache.forget_measured();
+            app.rebuild_virt_here();
+            // Diagrams are drawn again when the shapes of hanzi changed.
+            let drawings = app.theme_changed();
+            Task::batch([app.measure_window_heights(), drawings])
+        })
+    }
+
+    /// The family picked for `slot`; `None` is the bundled one.
+    pub(super) fn picked_font(&self, slot: FontSlot) -> Option<&str> {
+        match slot {
+            FontSlot::Text => self.prefs.text_font.as_deref(),
+            FontSlot::Chinese => self.prefs.chinese_font.as_deref(),
+        }
+    }
+
+    pub(super) fn apply_picked_fonts(&self) {
+        crate::fonts::set_picked(
+            self.picked_font(FontSlot::Text),
+            self.picked_font(FontSlot::Chinese),
+        );
+    }
+
+    pub(super) fn open_font_picker(&mut self, slot: FontSlot) -> Task<Message> {
+        self.open_overlay(Overlay::FontPicker(slot));
+        self.select_picked_font(slot);
+        let focus = iced::widget::operation::focus(Self::overlay_input_id());
+        if self.fonts.is_some() {
+            return Task::batch([focus, self.scroll_overlay_to_cursor()]);
+        }
+        let list = Task::perform(
+            async {
+                tokio::task::spawn_blocking(crate::fonts::installed_families)
+                    .await
+                    .unwrap_or_default()
+            },
+            Message::FontsListed,
+        );
+        Task::batch([focus, list])
+    }
+
+    pub(super) fn fonts_listed(&mut self, families: Vec<crate::fonts::Family>) -> Task<Message> {
+        self.fonts = Some(families);
+        match self.overlay {
+            // Keep what was typed while the list loaded.
+            Overlay::FontPicker(slot) if self.overlay_query.is_empty() => {
+                self.select_picked_font(slot);
+                self.scroll_overlay_to_cursor()
+            }
+            _ => Task::none(),
+        }
+    }
+
+    fn select_picked_font(&mut self, slot: FontSlot) {
+        let picked = self.picked_font(slot);
+        let at = self
+            .filtered_fonts(slot)
+            .iter()
+            .position(|f| f.name.as_deref() == picked);
+        self.overlay_selected = at.unwrap_or(0);
+    }
+
+    /// The rows of the font list that match what was typed.
+    pub(super) fn filtered_fonts(&self, slot: FontSlot) -> Vec<FontEntry> {
+        let bundled = FontEntry {
+            name: None,
+            label: bundled_font(slot).into(),
+            local: None,
+        };
+        let system = self.fonts.iter().flatten().filter(|f| match slot {
+            FontSlot::Text => f.text,
+            FontSlot::Chinese => f.chinese,
+        });
+        let system = system.map(|f| FontEntry {
+            name: Some(f.name.clone()),
+            label: f.name.clone(),
+            local: f.local.clone(),
+        });
+        let query = self.overlay_query.trim();
+        let hit = |label: &str| picker::fuzzy_score(query, label).is_some();
+        std::iter::once(bundled)
+            .chain(system)
+            .filter(|f| query.is_empty() || hit(&f.label) || f.local.as_deref().is_some_and(hit))
+            .collect()
+    }
+
+    pub(super) fn set_font(&mut self, slot: FontSlot, name: Option<String>) -> Task<Message> {
+        if self.picked_font(slot) == name.as_deref() {
+            return Task::none();
+        }
+        match slot {
+            FontSlot::Text => self.prefs.text_font = name,
+            FontSlot::Chinese => self.prefs.chinese_font = name,
+        }
+        self.save_prefs();
+        self.apply_picked_fonts();
+        self.faces_changed()
     }
 
     pub(super) fn set_reading_width(&mut self, width: crate::theme::ReadingWidth) -> Task<Message> {

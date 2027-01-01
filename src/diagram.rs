@@ -21,17 +21,37 @@ use tokio::sync::Semaphore;
 /// Lazy because `load_system_fonts()` takes ~200-300ms on macOS and we
 /// don't want to pay it until the first diagram renders. Shared via Arc
 /// so each `usvg::Options` clones a cheap handle.
-static USVG_FONTDB: LazyLock<Arc<Database>> = LazyLock::new(|| {
+static SYSTEM_FONTDB: LazyLock<Database> = LazyLock::new(|| {
     let mut db = Database::new();
     db.load_system_fonts();
-    Arc::new(with_bundled_fonts(db))
+    db
 });
+static TRADITIONAL_FONTDB: LazyLock<Arc<Database>> =
+    LazyLock::new(|| Arc::new(with_bundled_fonts(&SYSTEM_FONTDB, false)));
+static SIMPLIFIED_FONTDB: LazyLock<Arc<Database>> =
+    LazyLock::new(|| Arc::new(with_bundled_fonts(&SYSTEM_FONTDB, true)));
 
-/// Adds the bundled faces to `db` and points the generic families at faces
-/// it holds. usvg drops text whose families are all missing, and serif is
-/// its last resort for every text, so serif in particular must resolve.
-fn with_bundled_fonts(mut db: Database) -> Database {
-    for face in crate::fonts::DRAWING {
+/// The faces of `system` and the bundled ones, with the generic families
+/// pointed at faces that are there. usvg drops text whose families are all
+/// missing, and serif is its last resort for every text, so serif in
+/// particular must resolve. `simplified`: hanzi take their Simplified shapes.
+fn with_bundled_fonts(system: &Database, simplified: bool) -> Database {
+    let [traditional, simple, ui, mono] = crate::fonts::DRAWING;
+    let hanzi = if simplified {
+        [simple, traditional]
+    } else {
+        [traditional, simple]
+    };
+    let mut db = Database::new();
+    // The first face that has a character draws it, so the system's fonts
+    // come after these or they would choose the shapes of hanzi.
+    for face in hanzi {
+        db.load_font_source(Source::Binary(Arc::new(face)));
+    }
+    for face in system.faces() {
+        db.push_face_info(face.clone());
+    }
+    for face in [ui, mono] {
         db.load_font_source(Source::Binary(Arc::new(face)));
     }
     let first_of = |names: &[&'static str], bundled: &'static str| {
@@ -229,10 +249,12 @@ impl Default for DiagramCache {
     }
 }
 
-/// Stable `u32` digest of a palette. Used as a cache-bust key so theme changes
-/// invalidate cached SVGs without explicit pruning.
-pub fn theme_id(palette: &Palette) -> u32 {
+/// Stable `u32` digest of a palette and of the shapes of hanzi. Used as a
+/// cache-bust key so a change of either invalidates cached SVGs without
+/// explicit pruning.
+pub fn theme_id(palette: &Palette, simplified: bool) -> u32 {
     let mut h = DefaultHasher::new();
+    simplified.hash(&mut h);
     // Hash every color-bearing field. We only need monotonic determinism — the
     // exact mixing isn't load-bearing.
     for c in [
@@ -372,11 +394,13 @@ fn inject_dot_preamble(source: &str, preamble: &str) -> String {
 /// After producing the SVG string, this also rasterizes it to RGBA on the
 /// same blocking thread so the UI never re-parses SVG at draw time. A global
 /// [`RENDER_LIMIT`] semaphore caps how many of these run concurrently.
+/// `simplified` is the one that the result's [`theme_id`] was made with.
 pub async fn render_blocking_async(
     kind: DiagramKind,
     source: String,
     palette: Palette,
     font_family: String,
+    simplified: bool,
 ) -> Result<RenderOutput, String> {
     // Acquire a permit before spawning the blocking job. The permit drops at
     // the end of this future, which is also after the blocking task has been
@@ -388,7 +412,7 @@ pub async fn render_blocking_async(
     tokio::task::spawn_blocking(move || -> Result<RenderOutput, String> {
         let svg_string = render_blocking(kind, &source, &palette, &font_family)?;
         let svg_bytes = svg_string.into_bytes();
-        let (rgba, w, h) = rasterize_for_inline(&svg_bytes)?;
+        let (rgba, w, h) = rasterize_for_inline(&svg_bytes, drawing_fonts(simplified))?;
         Ok(RenderOutput {
             svg: svg_bytes,
             rgba,
@@ -437,7 +461,11 @@ pub async fn rasterize_zoom(svg: Arc<Vec<u8>>, width: u32) -> Result<image::Hand
         .await
         .map_err(|_| "render limit closed".to_string())?;
     tokio::task::spawn_blocking(move || {
-        let (rgba, w, h) = rasterize_scaled(&svg, |_| width as f32)?;
+        let (rgba, w, h) = rasterize_scaled(
+            &svg,
+            drawing_fonts(crate::fonts::simplified_shapes()),
+            |_| width as f32,
+        )?;
         Ok(image::Handle::from_rgba(w, h, rgba))
     })
     .await
@@ -449,22 +477,26 @@ pub async fn rasterize_zoom(svg: Arc<Vec<u8>>, width: u32) -> Result<image::Hand
 /// The rasterization target is `min(viewbox_width * 2.0, 1600.0)` px wide,
 /// preserving aspect. This gives a crisp display up to ~800px wide UI
 /// without ballooning memory on absurdly wide diagrams.
-fn rasterize_for_inline(svg_bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
+fn rasterize_for_inline(
+    svg_bytes: &[u8],
+    fonts: Arc<Database>,
+) -> Result<(Vec<u8>, u32, u32), String> {
     const MAX_WIDTH: f32 = 1600.0;
-    rasterize_scaled(svg_bytes, |w| (w * RASTER_SCALE).min(MAX_WIDTH))
+    rasterize_scaled(svg_bytes, fonts, |w| (w * RASTER_SCALE).min(MAX_WIDTH))
 }
 
 /// Rasterize an SVG `target(intrinsic width)` pixels wide, keeping its
 /// aspect.
 fn rasterize_scaled(
     svg_bytes: &[u8],
+    fonts: Arc<Database>,
     target: impl FnOnce(f32) -> f32,
 ) -> Result<(Vec<u8>, u32, u32), String> {
     use resvg::tiny_skia;
     use resvg::usvg;
 
     let mut opt = usvg::Options::default();
-    opt.fontdb = USVG_FONTDB.clone();
+    opt.fontdb = fonts;
     let tree = usvg::Tree::from_data(svg_bytes, &opt).map_err(|e| e.to_string())?;
     let sz = tree.size();
     let (w, h) = (sz.width(), sz.height());
@@ -486,8 +518,12 @@ fn rasterize_scaled(
 
 /// The fonts that drawings are painted with, for other SVGs that rmdv
 /// rasterizes. The first call scans the system's fonts: not on the UI thread.
-pub(crate) fn drawing_fonts() -> Arc<resvg::usvg::fontdb::Database> {
-    USVG_FONTDB.clone()
+pub(crate) fn drawing_fonts(simplified: bool) -> Arc<Database> {
+    if simplified {
+        SIMPLIFIED_FONTDB.clone()
+    } else {
+        TRADITIONAL_FONTDB.clone()
+    }
 }
 
 /// The renderers recurse into brackets; deeper than this they would run out of
@@ -743,7 +779,7 @@ mod tests {
             let svg = render_blocking(DiagramKind::Math, src, &palette(), "")
                 .unwrap_or_else(|e| panic!("render failed for {src:?}: {e}"));
             assert!(svg.contains("<path"), "no glyph paths for {src:?}");
-            let (rgba, w, h) = rasterize_for_inline(svg.as_bytes())
+            let (rgba, w, h) = rasterize_for_inline(svg.as_bytes(), drawing_fonts(false))
                 .unwrap_or_else(|e| panic!("raster failed for {src:?}: {e}"));
             assert!(
                 w > 0 && h > 0 && !rgba.is_empty(),
@@ -765,7 +801,7 @@ mod tests {
     /// `svg` painted when the system has no fonts at all.
     fn raster_without_system_fonts(svg: &str) -> resvg::tiny_skia::Pixmap {
         let opt = resvg::usvg::Options {
-            fontdb: Arc::new(with_bundled_fonts(Database::new())),
+            fontdb: Arc::new(with_bundled_fonts(&Database::new(), false)),
             ..Default::default()
         };
         let tree = resvg::usvg::Tree::from_data(svg.as_bytes(), &opt).unwrap();
@@ -811,9 +847,37 @@ mod tests {
         }
     }
 
+    /// Issue #177: the setting decides, not the order of the system's fonts.
+    #[test]
+    fn hanzi_in_drawings_take_the_chosen_shapes() {
+        let svg = |text: &str| {
+            format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' width='80' height='40'>\
+                 <text x='4' y='30' font-family='JetBrains Mono' font-size='24'>{text}</text></svg>"
+            )
+        };
+        let paint = |text: &str, db: Arc<Database>| {
+            rasterize_scaled(svg(text).as_bytes(), db, |w| w).unwrap().0
+        };
+        // A system whose only font with hanzi is the Traditional one.
+        let mut system = Database::new();
+        system.load_font_source(Source::Binary(Arc::new(crate::fonts::DRAWING[0])));
+        let traditional = Arc::new(with_bundled_fonts(&system, false));
+        let simplified = Arc::new(with_bundled_fonts(&system, true));
+        assert_ne!(
+            paint("芯片", traditional.clone()),
+            paint("芯片", simplified.clone())
+        );
+        assert_eq!(paint("abc", traditional), paint("abc", simplified));
+        assert_ne!(
+            paint("芯片", drawing_fonts(false)),
+            paint("芯片", drawing_fonts(true))
+        );
+    }
+
     #[test]
     fn generic_families_always_name_a_face_that_is_there() {
-        let db = with_bundled_fonts(Database::new());
+        let db = with_bundled_fonts(&Database::new(), false);
         for family in [Family::Serif, Family::SansSerif, Family::Monospace] {
             let found = db.query(&Query {
                 families: &[family],
@@ -858,9 +922,10 @@ mod tests {
 
     #[test]
     fn theme_id_changes_with_palette() {
-        let a = theme_id(&Palette::ONE_DARK);
-        let b = theme_id(&Palette::ONE_LIGHT);
+        let a = theme_id(&Palette::ONE_DARK, false);
+        let b = theme_id(&Palette::ONE_LIGHT, false);
         assert_ne!(a, b);
+        assert_ne!(a, theme_id(&Palette::ONE_DARK, true));
     }
 
     #[test]
