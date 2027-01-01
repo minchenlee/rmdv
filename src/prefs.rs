@@ -38,6 +38,9 @@ pub struct Prefs {
     /// theme's line height.
     #[serde(default, deserialize_with = "lenient_line_spacing")]
     pub line_spacing: crate::theme::LineSpacing,
+    /// Settings → Chinese characters: Simplified or Traditional shapes.
+    #[serde(default, deserialize_with = "lenient_hanzi_shapes")]
+    pub hanzi_shapes: crate::fonts::HanziShapes,
     /// Settings → Reading width: the reading column's cap.
     #[serde(default, deserialize_with = "lenient_reading_width")]
     pub reading_width: crate::theme::ReadingWidth,
@@ -274,6 +277,15 @@ where
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
+/// An unknown choice follows the system instead of failing the whole file.
+fn lenient_hanzi_shapes<'de, D>(deserializer: D) -> Result<crate::fonts::HanziShapes, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
 /// An unknown or malformed reading width (an early build saved pixels)
 /// falls back to Default instead of failing the whole file.
 fn lenient_reading_width<'de, D>(deserializer: D) -> Result<crate::theme::ReadingWidth, D::Error>
@@ -339,6 +351,7 @@ impl Default for Prefs {
             glass_opacity: crate::macos_vibrancy::DEFAULT_OPACITY,
             font_scale: default_font_scale(),
             line_spacing: crate::theme::LineSpacing::Default,
+            hanzi_shapes: crate::fonts::HanziShapes::Auto,
             reading_width: crate::theme::ReadingWidth::Default,
             show_hidden: false,
             smooth_scroll: true,
@@ -451,6 +464,23 @@ mod tests {
         assert!(!prefs.show_footer);
         let prefs: Prefs = serde_json::from_str(r#"{"font_scale":9.0}"#).unwrap();
         assert_eq!(prefs.font_scale, FONT_SCALE_MAX);
+    }
+
+    #[test]
+    fn hanzi_shapes_follow_the_system_when_missing_or_unknown() {
+        use crate::fonts::HanziShapes;
+        for (json, shapes) in [
+            ("{}", HanziShapes::Auto),
+            (r#"{"hanzi_shapes":"simplified"}"#, HanziShapes::Simplified),
+            (
+                r#"{"hanzi_shapes":"traditional"}"#,
+                HanziShapes::Traditional,
+            ),
+            (r#"{"hanzi_shapes":"korean"}"#, HanziShapes::Auto),
+        ] {
+            let prefs: Prefs = serde_json::from_str(json).unwrap();
+            assert_eq!(prefs.hanzi_shapes, shapes, "{json}");
+        }
     }
 
     #[test]

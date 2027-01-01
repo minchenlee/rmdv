@@ -1119,6 +1119,7 @@ impl App {
                 ])
             }
             Message::SetLineSpacing(spacing) => self.set_line_spacing(spacing),
+            Message::SetHanziShapes(shapes) => self.set_hanzi_shapes(shapes),
             Message::SetToolbarMode(mode) => self.set_toolbar_mode(mode),
             Message::ToolbarHover(entered) => self.toolbar_hover(entered),
             Message::ToolbarHideAfter(generation) => {

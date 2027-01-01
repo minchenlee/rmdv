@@ -15,6 +15,7 @@ description: 每個設定的作用，以及怎麼加入自己的主題。
 | Window glass、Glass opacity | 讓視窗透出後面的桌面（macOS） |
 | Font size | 和 <kbd>⌘+</kbd>、<kbd>⌘-</kbd> 相同 |
 | Line spacing | 行距：Compact、Default 或 Relaxed |
+| Chinese characters | 簡體和繁體共用、但寫法不同的字（例如「芯」「片」）用哪一種字形。Auto 跟著系統語言清單裡的第一個中文；沒有中文時用繁體字形 |
 | Toolbar | 一直顯示，或滑鼠移到上緣才出現 |
 
 ## Reading（閱讀）

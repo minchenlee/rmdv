@@ -453,6 +453,8 @@ pub enum Message {
     ReaderZoomSave(u64),
     /// Settings → Line spacing.
     SetLineSpacing(crate::theme::LineSpacing),
+    /// Settings → Chinese characters.
+    SetHanziShapes(crate::fonts::HanziShapes),
     /// Settings → Reading width.
     SetReadingWidth(crate::theme::ReadingWidth),
     /// ⌘⌥[ / ⌘⌥]: one Reading width step narrower (-1) or wider (1).

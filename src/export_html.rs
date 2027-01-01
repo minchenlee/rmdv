@@ -119,6 +119,7 @@ impl ExportStyle {
 /// an unknown theme.
 pub fn style_for_cli(theme: Option<&str>) -> Result<(Option<ExportStyle>, AutoLook), String> {
     let prefs = crate::prefs::load();
+    crate::fonts::set_hanzi_shapes(prefs.hanzi_shapes);
     let look = AutoLook {
         font_scale: crate::prefs::clamp_font_scale(prefs.font_scale),
         line_spacing: prefs.line_spacing,
@@ -1108,12 +1109,18 @@ fn stylesheet(style: Option<&ExportStyle>, look: &AutoLook) -> String {
         Some(_) => "var(--bg)".to_string(),
         None => css_color(auto_styles(look).0.palette.bg),
     };
-    format!("{root}figure.diagram{{background:{diagram_bg}}}\n{BASE_CSS}")
+    let hanzi = if crate::fonts::simplified_shapes() {
+        r#""Noto Sans SC","PingFang SC","Microsoft YaHei","Noto Sans TC""#
+    } else {
+        r#""Noto Sans TC","PingFang TC","Hiragino Sans","Noto Sans SC","Microsoft JhengHei""#
+    };
+    let base = BASE_CSS.replace("HANZI_FACES", hanzi);
+    format!("{root}figure.diagram{{background:{diagram_bg}}}\n{base}")
 }
 
 const BASE_CSS: &str = r#"*{box-sizing:border-box}
 html{background:var(--bg);color:var(--fg)}
-body{margin:0;font-size:var(--body);line-height:var(--lh);font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans TC","PingFang TC","Hiragino Sans","Noto Sans SC","Microsoft JhengHei",Helvetica,Arial,sans-serif;-webkit-text-size-adjust:100%;-webkit-font-smoothing:antialiased}
+body{margin:0;font-size:var(--body);line-height:var(--lh);font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",HANZI_FACES,Helvetica,Arial,sans-serif;-webkit-text-size-adjust:100%;-webkit-font-smoothing:antialiased}
 .rmdv{max-width:calc(var(--maxw) + 4rem);margin:0 auto;padding:3rem 2rem 5rem;overflow-wrap:break-word}
 h1,h2,h3,h4,h5,h6{line-height:1.3;margin:1em 0 .45em;font-weight:600}
 h1{font-size:var(--h1);margin-top:1.08em}h2{font-size:var(--h2);margin-top:1.1em}h3{font-size:var(--h3)}

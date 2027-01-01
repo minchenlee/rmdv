@@ -5162,6 +5162,7 @@ dependencies = [
  "serde_yaml",
  "similar",
  "streaming-iterator",
+ "sys-locale",
  "tokio",
  "toml",
  "tree-sitter",

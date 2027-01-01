@@ -8636,3 +8636,22 @@ fn rich_past_image_click_below_the_last_image() {
     h.type_text("x");
     assert_eq!(rd(&h.app).doc.markdown(), "Top\n\n![a](a.png)\n\nx\n");
 }
+
+/// Issue #177: the choice reaches text that is already laid out.
+#[test]
+fn rich_app_hanzi_shapes_change_on_the_open_page() {
+    use crate::fonts::HanziShapes;
+    let text = "芯片。\n\n| 芯片 |\n| --- |\n| 芯片 |\n\n```rust\n// 芯片\n```\n";
+    let mut h = H::new(text);
+    let traditional = h.pixels();
+    let _ = h
+        .app
+        .update(Message::SetHanziShapes(HanziShapes::Simplified));
+    let simplified = h.pixels();
+    let _ = h
+        .app
+        .update(Message::SetHanziShapes(HanziShapes::Traditional));
+    assert!(traditional != simplified);
+    assert!(traditional == h.pixels());
+    assert_eq!(rd(&h.app).doc.markdown(), text);
+}

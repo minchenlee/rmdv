@@ -23,10 +23,13 @@
 //! fallback (Arial Unicode MS on macOS, which has no bold), so a bold
 //! Simplified heading mixes weights and baselines. `NotoSansSC-{Regular,Bold}.otf`
 //! are static Noto Sans SC 400/700 (SIL OFL 1.1, see
-//! `assets/fonts/NotoSansSC-OFL.txt`) subset to exactly those 3078 hanzi, with
-//! the same vertical metrics as the TC face. [`cjk_segments`] sets a character
-//! in [`CJK_SC_FAMILY`] only when the SC face has it; everything else stays in
-//! [`CJK_FAMILY`], so Traditional text keeps its TC glyph forms.
+//! `assets/fonts/NotoSansSC-OFL.txt`) with the same vertical metrics as the TC
+//! face, subset by `scripts/build-sc-fonts.py` to those 3078 hanzi, the 1683
+//! GB2312 hanzi that the TC face has in another shape (芯, 片, 骨 …), and the
+//! stops that Simplified Chinese sets in the corner, not the middle.
+//! [`cjk_segments`] picks the face: with Traditional shapes a character is
+//! set in [`CJK_SC_FAMILY`] only when the TC face lacks it; with Simplified
+//! shapes ([`HanziShapes`]), whenever the SC face has it.
 //!
 //! `RmdvCJKPunct-{Regular,Bold}.ttf` hold only the fullwidth brackets and
 //! stops, at their own code points, with the half-width shapes of the
@@ -35,6 +38,7 @@
 //! that [`squeeze_segments`] marks as narrow is set in this family, so the
 //! text itself never changes. cosmic-text shapes every punctuation mark as
 //! its own word, so OpenType pair kerning cannot do this.
+//! `RmdvCJKPunctSC-{Regular,Bold}.ttf` are the same with Simplified stops.
 
 const TC_REGULAR: &[u8] = include_bytes!("assets/fonts/NotoSansTC-Regular.ttf");
 const SC_REGULAR: &[u8] = include_bytes!("assets/fonts/NotoSansSC-Regular.otf");
@@ -44,7 +48,7 @@ const MONO_REGULAR: &[u8] = include_bytes!("assets/fonts/JetBrainsMono-Regular.o
 /// fonts may hold none that a drawing asks for, nor any with hanzi.
 pub const DRAWING: [&[u8]; 4] = [TC_REGULAR, SC_REGULAR, UI_REGULAR, MONO_REGULAR];
 
-pub const BUNDLED: [&[u8]; 13] = [
+pub const BUNDLED: [&[u8]; 15] = [
     UI_REGULAR,
     include_bytes!("assets/fonts/Inter-Medium.ttf"),
     include_bytes!("assets/fonts/Inter-SemiBold.ttf"),
@@ -57,10 +61,102 @@ pub const BUNDLED: [&[u8]; 13] = [
     include_bytes!("assets/fonts/NotoSansSC-Bold.otf"),
     include_bytes!("assets/fonts/RmdvCJKPunct-Regular.ttf"),
     include_bytes!("assets/fonts/RmdvCJKPunct-Bold.ttf"),
+    include_bytes!("assets/fonts/RmdvCJKPunctSC-Regular.ttf"),
+    include_bytes!("assets/fonts/RmdvCJKPunctSC-Bold.ttf"),
     // Inline math (`$…$`) is set in it: real math italic, upright digits
     // and operators that match display math, which iced_math draws in it.
     include_bytes!("assets/fonts/LatinModernMath.otf"),
 ];
+
+/// Which shapes hanzi take that Simplified and Traditional Chinese share but
+/// draw differently (Settings → Chinese characters).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HanziShapes {
+    /// As the system's preferred languages ask.
+    #[default]
+    Auto,
+    Simplified,
+    Traditional,
+}
+
+impl HanziShapes {
+    pub const ALL: [HanziShapes; 3] = [
+        HanziShapes::Auto,
+        HanziShapes::Simplified,
+        HanziShapes::Traditional,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HanziShapes::Auto => "Auto",
+            HanziShapes::Simplified => "Simplified",
+            HanziShapes::Traditional => "Traditional",
+        }
+    }
+
+    /// The next choice in the direction of `dir`, without wrapping.
+    pub fn step(self, dir: i32) -> HanziShapes {
+        let i = Self::ALL.iter().position(|s| *s == self).unwrap_or(0) as i32;
+        Self::ALL[(i + dir.signum()).clamp(0, 2) as usize]
+    }
+
+    fn simplified(self) -> bool {
+        match self {
+            HanziShapes::Auto => {
+                static SYSTEM: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                *SYSTEM.get_or_init(|| prefers_simplified(sys_locale::get_locales()))
+            }
+            HanziShapes::Simplified => true,
+            HanziShapes::Traditional => false,
+        }
+    }
+}
+
+/// Whether the first Chinese language in `locales`, the system's languages in
+/// order of preference, is written in Simplified characters. False without
+/// one.
+fn prefers_simplified(locales: impl Iterator<Item = String>) -> bool {
+    for locale in locales {
+        let locale = locale.to_ascii_lowercase();
+        let mut parts = locale.split(['-', '_', '.', '@']);
+        if parts.next() != Some("zh") {
+            continue;
+        }
+        let parts: Vec<&str> = parts.collect();
+        // The script wins over the region: zh-Hans-TW, zh-Hant-CN.
+        if parts.contains(&"hans") {
+            return true;
+        }
+        return !["hant", "tw", "hk", "mo"].iter().any(|p| parts.contains(p));
+    }
+    false
+}
+
+#[cfg(not(test))]
+static SIMPLIFIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+// Tests run side by side, each on its own thread.
+#[cfg(test)]
+thread_local! {
+    static SIMPLIFIED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Sets the shapes that text laid out from now on takes.
+pub fn set_hanzi_shapes(shapes: HanziShapes) {
+    let on = shapes.simplified();
+    #[cfg(not(test))]
+    SIMPLIFIED.store(on, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    SIMPLIFIED.with(|s| s.set(on));
+}
+
+/// Whether hanzi take their Simplified shapes now.
+pub fn simplified_shapes() -> bool {
+    #[cfg(not(test))]
+    return SIMPLIFIED.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    return SIMPLIFIED.with(std::cell::Cell::get);
+}
 
 /// Adds the bundled faces to the app's fonts. The first use of the font
 /// system scans the system's fonts too, a good part of a cold start, so
@@ -160,8 +256,11 @@ pub const CJK_FAMILY: &str = "Noto Sans TC";
 /// Family name of the half-width punctuation face (same code points).
 pub const PUNCT_FAMILY: &str = "rmdv CJK Punct";
 
-/// Family name of the bundled Simplified face (Noto Sans SC). It holds only
-/// the GB2312 hanzi that the [`CJK_FAMILY`] face lacks.
+/// Family name of [`PUNCT_FAMILY`] with the stops of Simplified Chinese.
+pub const PUNCT_SC_FAMILY: &str = "rmdv CJK Punct SC";
+
+/// Family name of the bundled Simplified face (Noto Sans SC). It holds the
+/// GB2312 hanzi that the [`CJK_FAMILY`] face lacks or draws differently.
 pub const CJK_SC_FAMILY: &str = "Noto Sans SC";
 
 /// The bundled face a CJK segment is set in.
@@ -169,10 +268,12 @@ pub const CJK_SC_FAMILY: &str = "Noto Sans SC";
 pub enum CjkFace {
     /// [`CJK_FAMILY`]: Noto Sans TC, the default CJK face.
     Tc,
-    /// [`CJK_SC_FAMILY`]: Simplified hanzi that the TC face lacks.
+    /// [`CJK_SC_FAMILY`]: Simplified hanzi.
     Sc,
     /// [`PUNCT_FAMILY`]: squeezed (half-width) brackets and stops.
     Punct,
+    /// [`PUNCT_SC_FAMILY`]: the same beside Simplified shapes.
+    PunctSc,
 }
 
 impl CjkFace {
@@ -181,6 +282,7 @@ impl CjkFace {
             CjkFace::Tc => CJK_FAMILY,
             CjkFace::Sc => CJK_SC_FAMILY,
             CjkFace::Punct => PUNCT_FAMILY,
+            CjkFace::PunctSc => PUNCT_SC_FAMILY,
         }
     }
 }
@@ -195,25 +297,31 @@ fn codepoints(font: &[u8]) -> Vec<u32> {
     out
 }
 
-/// True when `c` is in the bundled Simplified face. That face holds only
-/// characters the TC face lacks, so these characters go to [`CJK_SC_FAMILY`].
-/// The cmap is read once, on first use (3078 entries).
-pub fn in_sc_face(c: char) -> bool {
-    static SC: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
-    SC.get_or_init(|| codepoints(SC_REGULAR))
-        .binary_search(&(c as u32))
-        .is_ok()
+/// True when `c` is set in the bundled Simplified face: with Simplified
+/// shapes, each character that face has; otherwise only those the TC face
+/// lacks. The cmaps are read once, on first use.
+fn in_sc_face(c: char, simplified: bool) -> bool {
+    static SC: std::sync::OnceLock<[Vec<u32>; 2]> = std::sync::OnceLock::new();
+    let [all, only] = SC.get_or_init(|| {
+        let (all, tc) = (codepoints(SC_REGULAR), codepoints(TC_REGULAR));
+        let only = all.iter().copied();
+        let only = only.filter(|c| tc.binary_search(c).is_err()).collect();
+        [all, only]
+    });
+    let held = if simplified { all } else { only };
+    held.binary_search(&(c as u32)).is_ok()
 }
 
 /// Split `text` into consecutive segments: `true` for characters that the
-/// Simplified face carries ([`in_sc_face`]). The segments always
+/// Simplified face sets ([`in_sc_face`]). The segments always
 /// concatenate to `text`.
 pub fn sc_segments(text: &str) -> Vec<(&str, bool)> {
+    let simplified = simplified_shapes();
     let mut out: Vec<(&str, bool)> = Vec::new();
     let mut start = 0usize;
     let mut current: Option<bool> = None;
     for (i, c) in text.char_indices() {
-        let sc = in_sc_face(c);
+        let sc = in_sc_face(c, simplified);
         match current {
             Some(flag) if flag != sc => {
                 out.push((&text[start..i], flag));
@@ -232,13 +340,18 @@ pub fn sc_segments(text: &str) -> Vec<(&str, bool)> {
 
 /// Split a CJK run into segments, each with the bundled face it is set in:
 /// squeezed punctuation ([`squeeze_segments`]) in [`CjkFace::Punct`],
-/// Simplified hanzi the TC face lacks in [`CjkFace::Sc`], the rest in
+/// the characters of [`sc_segments`] in [`CjkFace::Sc`], the rest in
 /// [`CjkFace::Tc`]. The segments always concatenate to `text`.
 pub fn cjk_segments(text: &str) -> Vec<(&str, CjkFace)> {
+    let punct = if simplified_shapes() {
+        CjkFace::PunctSc
+    } else {
+        CjkFace::Punct
+    };
     let mut out = Vec::new();
     for (part, narrow) in squeeze_segments(text) {
         if narrow {
-            out.push((part, CjkFace::Punct));
+            out.push((part, punct));
             continue;
         }
         for (sub, sc) in sc_segments(part) {
@@ -460,7 +573,7 @@ mod tests {
     }
 
     #[test]
-    fn sc_face_holds_only_hanzi_the_tc_face_lacks() {
+    fn sc_face_holds_what_the_tc_face_lacks_or_draws_differently() {
         let faces = bundled_cmaps();
         let cmap = |family: &str, weight: u16| {
             faces
@@ -471,16 +584,69 @@ mod tests {
         };
         let tc = cmap(super::CJK_FAMILY, 400);
         let sc = cmap(super::CJK_SC_FAMILY, 400);
-        assert_eq!(sc.len(), 3078);
         assert_eq!(cmap(super::CJK_FAMILY, 700), tc);
         assert_eq!(cmap(super::CJK_SC_FAMILY, 700), sc);
-        assert!(sc.iter().all(|c| tc.binary_search(c).is_err()));
-        // in_sc_face reads the same cmap.
-        assert!(sc
-            .iter()
-            .all(|&c| super::in_sc_face(char::from_u32(c).unwrap())));
-        assert!(!super::in_sc_face('段'));
-        assert!(!super::in_sc_face('。'));
+        // 3078 missing hanzi, 1683 with another shape, 8 stops.
+        assert_eq!(sc.len(), 3078 + 1683 + 8);
+        let lacks = sc.iter().filter(|c| tc.binary_search(c).is_err());
+        assert_eq!(lacks.count(), 3078);
+        for c in sc.iter().map(|&c| char::from_u32(c).unwrap()) {
+            assert!(super::in_sc_face(c, true));
+            let in_tc = tc.binary_search(&(c as u32)).is_ok();
+            assert_eq!(super::in_sc_face(c, false), !in_tc, "{c}");
+        }
+        // The same shape in both: always the TC face.
+        assert!(!super::in_sc_face('中', true));
+    }
+
+    #[test]
+    fn simplified_shapes_set_shared_hanzi_and_stops_in_the_sc_faces() {
+        use super::{cjk_segments as seg, set_hanzi_shapes, CjkFace::*, HanziShapes};
+        assert_eq!(seg("芯片。"), vec![("芯片。", Tc)]);
+        set_hanzi_shapes(HanziShapes::Simplified);
+        assert_eq!(seg("中芯片。"), vec![("中", Tc), ("芯片。", Sc)]);
+        assert_eq!(seg("。「中"), vec![("。", PunctSc), ("「中", Tc)]);
+        set_hanzi_shapes(HanziShapes::Traditional);
+        assert_eq!(seg("中芯片。"), vec![("中芯片。", Tc)]);
+        for weight in [Weight::NORMAL, Weight::BOLD] {
+            for (family, text) in [
+                (super::CJK_SC_FAMILY, "芯片，。、．；：？！"),
+                (super::PUNCT_SC_FAMILY, "」「，。、．"),
+            ] {
+                let faces = shaped_bundled_faces(family, text, weight);
+                assert!(
+                    faces.iter().all(|(f, w)| f == family && *w == weight.0),
+                    "{faces:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_chinese_language_of_the_system_decides_the_shapes() {
+        let simplified =
+            |list: &[&str]| super::prefers_simplified(list.iter().map(|s| s.to_string()));
+        for yes in [
+            &["zh-Hans-CN"][..],
+            &["zh_CN.UTF-8"],
+            &["zh-SG"],
+            &["zh-Hans-TW"],
+            &["zh"],
+            &["en-US", "zh-Hans-US", "zh-Hant-TW"],
+        ] {
+            assert!(simplified(yes), "{yes:?}");
+        }
+        for no in [
+            &[][..],
+            &["en-US", "ja-JP"],
+            &["zh-Hant-TW"],
+            &["zh-TW"],
+            &["zh_HK.UTF-8"],
+            &["zh-Hant-CN"],
+            &["zh-Hant-TW", "zh-Hans-CN"],
+        ] {
+            assert!(!simplified(no), "{no:?}");
+        }
     }
 
     #[test]

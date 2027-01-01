@@ -2550,6 +2550,7 @@ impl App {
         crate::macos_quit::install();
         crate::system_look::install();
         let mut app = Self::default();
+        crate::fonts::set_hanzi_shapes(app.prefs.hanzi_shapes);
         app.drafts.root = crate::drafts::default_root();
         app.launch_store = crate::launch_guard::default_store();
         let seen = app.open_seen(crate::seen::default_root());

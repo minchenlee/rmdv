@@ -31,7 +31,12 @@ static USVG_FONTDB: LazyLock<Arc<Database>> = LazyLock::new(|| {
 /// it holds. usvg drops text whose families are all missing, and serif is
 /// its last resort for every text, so serif in particular must resolve.
 fn with_bundled_fonts(mut db: Database) -> Database {
-    for face in crate::fonts::DRAWING {
+    let mut faces = crate::fonts::DRAWING;
+    if crate::fonts::simplified_shapes() {
+        // The first face that has a character draws it.
+        faces.swap(0, 1);
+    }
+    for face in faces {
         db.load_font_source(Source::Binary(Arc::new(face)));
     }
     let first_of = |names: &[&'static str], bundled: &'static str| {

@@ -70,6 +70,8 @@ pub struct SurfaceStyle {
     /// For the syntax colours of code rows (`render::style_color`).
     pub pal: Palette,
     pub typ: Typography,
+    /// [`fonts::simplified_shapes`], so that a change lays the rows out anew.
+    pub simplified: bool,
 }
 
 impl SurfaceStyle {
@@ -100,6 +102,7 @@ impl SurfaceStyle {
             added_tint: pal.added_tint(),
             pal: *pal,
             typ: *typ,
+            simplified: fonts::simplified_shapes(),
         }
     }
 }
@@ -724,7 +727,7 @@ fn code_line_sig(
     // signature covers the ending and the colour runs, with a fast mix:
     // it runs for every line of the block on every key (gate 3).
     let mut h = LineSig(line.len() as u64);
-    h.add(u64::from(last));
+    h.add(u64::from(last) | u64::from(style.simplified) << 1);
     let end = start + line.len();
     let mut at = runs_at;
     for (len, st) in runs {
@@ -1034,6 +1037,7 @@ fn cell_sig(sp: &RowSpec, style: &SurfaceStyle) -> u64 {
         }
     }
     style.typ.body_size.to_bits().hash(&mut h);
+    style.simplified.hash(&mut h);
     h.finish()
 }
 

@@ -122,6 +122,7 @@ fn section_title(row: SettingsRow) -> &'static str {
         | SettingsRow::GlassOpacity
         | SettingsRow::FontSize
         | SettingsRow::LineSpacing
+        | SettingsRow::HanziShapes
         | SettingsRow::Toolbar => "Appearance",
         SettingsRow::ReadingWidth
         | SettingsRow::SmoothScroll
@@ -278,6 +279,22 @@ fn settings_row_body<'a>(app: &'a App, row: SettingsRow, pal: Palette) -> Elemen
             "Line spacing",
             "Space between lines of body text.".into(),
             line_spacing_control(app.line_spacing, pal),
+            pal,
+        ),
+        SettingsRow::HanziShapes => labeled(
+            "Chinese characters",
+            "Shapes of characters that Simplified and Traditional share. Auto follows the system language."
+                .into(),
+            segmented(
+                crate::fonts::HanziShapes::ALL.map(|shapes| {
+                    (
+                        shapes.label(),
+                        shapes == app.prefs.hanzi_shapes,
+                        Message::SetHanziShapes(shapes),
+                    )
+                }),
+                pal,
+            ),
             pal,
         ),
         SettingsRow::Toolbar => labeled(

@@ -14,6 +14,7 @@ pub enum SettingsRow {
     GlassOpacity,
     FontSize,
     LineSpacing,
+    HanziShapes,
     Toolbar,
     ReadingWidth,
     SmoothScroll,
@@ -41,6 +42,7 @@ impl SettingsRow {
         rows.extend([
             FontSize,
             LineSpacing,
+            HanziShapes,
             Toolbar,
             ReadingWidth,
             SmoothScroll,
@@ -130,6 +132,9 @@ impl App {
             SettingsRow::Glass => Message::SetGlass(self.prefs.glass.next()),
             SettingsRow::FontSize => Message::FontSizeReset,
             SettingsRow::LineSpacing => Message::SetLineSpacing(crate::theme::LineSpacing::Default),
+            SettingsRow::HanziShapes => {
+                Message::SetHanziShapes(crate::fonts::HanziShapes::default())
+            }
             SettingsRow::ReadingWidth => {
                 Message::SetReadingWidth(crate::theme::ReadingWidth::Default)
             }
@@ -191,6 +196,10 @@ impl App {
             SettingsRow::LineSpacing => {
                 let next = self.line_spacing.step(dir);
                 (next != self.line_spacing).then_some(Message::SetLineSpacing(next))
+            }
+            SettingsRow::HanziShapes => {
+                let next = self.prefs.hanzi_shapes.step(dir);
+                (next != self.prefs.hanzi_shapes).then_some(Message::SetHanziShapes(next))
             }
             SettingsRow::ReadingWidth => {
                 let next = self.prefs.reading_width.step(dir);
@@ -256,6 +265,21 @@ impl App {
         self.prefs.line_spacing = spacing;
         self.save_prefs();
         // Every measured block height changed with the line height.
+        self.keeping_place(|app| {
+            app.height_cache.forget_measured();
+            app.rebuild_virt_here();
+            let preview_measure = app.refresh_full_mindmap_preview_heights();
+            Task::batch([app.measure_window_heights(), preview_measure])
+        })
+    }
+
+    pub(super) fn set_hanzi_shapes(&mut self, shapes: crate::fonts::HanziShapes) -> Task<Message> {
+        if self.prefs.hanzi_shapes == shapes {
+            return Task::none();
+        }
+        self.prefs.hanzi_shapes = shapes;
+        self.save_prefs();
+        crate::fonts::set_hanzi_shapes(shapes);
         self.keeping_place(|app| {
             app.height_cache.forget_measured();
             app.rebuild_virt_here();

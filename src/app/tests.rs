@@ -7022,6 +7022,21 @@ fn settings_rows_change_the_same_state_as_their_commands_and_persist() {
     assert_eq!(saved(&isolated).line_spacing, LineSpacing::Default);
     assert_eq!(app.typography.line_height, 1.5);
 
+    // Chinese characters: → / ← step the choices and save; Space resets.
+    use crate::fonts::HanziShapes;
+    at(&mut app, SettingsRow::HanziShapes, Message::SettingsStep(1));
+    assert_eq!(saved(&isolated).hanzi_shapes, HanziShapes::Simplified);
+    assert!(crate::fonts::simplified_shapes());
+    at(&mut app, SettingsRow::HanziShapes, Message::SettingsStep(1));
+    assert_eq!(saved(&isolated).hanzi_shapes, HanziShapes::Traditional);
+    assert!(!crate::fonts::simplified_shapes());
+    at(
+        &mut app,
+        SettingsRow::HanziShapes,
+        Message::SettingsActivate,
+    );
+    assert_eq!(saved(&isolated).hanzi_shapes, HanziShapes::Auto);
+
     // Reading width: → / ← step the presets and save; Space resets. The cap
     // follows the font size, and ⌘⌥] / ⌘⌥[ step it too.
     use crate::theme::ReadingWidth;
