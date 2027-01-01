@@ -1,0 +1,19 @@
+name: winget catalogue trial (temporary)
+on:
+  push:
+    branches: [claude/project-thread-o6jpbu]
+permissions:
+  contents: read
+jobs:
+  live:
+    runs-on: windows-latest
+    timeout-minutes: 6
+    steps:
+      - shell: pwsh
+        run: |
+          winget source update
+          $p = Start-Process winget -ArgumentList 'install minchenlee.rmdv --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity' -PassThru -NoNewWindow
+          if (-not $p.WaitForExit(150000)) { 'HUNG' } else { "exit $($p.ExitCode)" }
+          & "$env:LOCALAPPDATA\rmdv\rmdv.exe" --version
+          Get-ChildItem "$env:LOCALAPPDATA\Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\DiagOutputDir" | Sort-Object LastWriteTime | ForEach-Object { Select-String -Path $_.FullName -Pattern 'motw' | ForEach-Object Line }
+          exit 0
