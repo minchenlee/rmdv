@@ -122,6 +122,8 @@ fn section_title(row: SettingsRow) -> &'static str {
         | SettingsRow::GlassOpacity
         | SettingsRow::FontSize
         | SettingsRow::LineSpacing
+        | SettingsRow::TextFont
+        | SettingsRow::ChineseFont
         | SettingsRow::HanziShapes
         | SettingsRow::Toolbar => "Appearance",
         SettingsRow::ReadingWidth
@@ -281,9 +283,21 @@ fn settings_row_body<'a>(app: &'a App, row: SettingsRow, pal: Palette) -> Elemen
             line_spacing_control(app.line_spacing, pal),
             pal,
         ),
+        SettingsRow::TextFont => labeled(
+            "Text font",
+            "For the words of a document. Code keeps its own font.".into(),
+            font_control(app, crate::fonts::FontSlot::Text, pal),
+            pal,
+        ),
+        SettingsRow::ChineseFont => labeled(
+            "Chinese font",
+            "For Chinese characters, in code too.".into(),
+            font_control(app, crate::fonts::FontSlot::Chinese, pal),
+            pal,
+        ),
         SettingsRow::HanziShapes => labeled(
             "Chinese characters",
-            "Shapes of characters that Simplified and Traditional share. Auto follows the system language."
+            "Shapes of shared characters in the default font. Auto follows the system language."
                 .into(),
             segmented(
                 crate::fonts::HanziShapes::ALL.map(|shapes| {
@@ -748,6 +762,20 @@ fn switch<'a>(on: bool, toggle: Message, pal: Palette) -> Element<'a, Message> {
                 ..Default::default()
             }
         })
+        .into()
+}
+
+/// The picked font's name on a button that opens the list.
+fn font_control<'a>(app: &App, slot: crate::fonts::FontSlot, pal: Palette) -> Element<'a, Message> {
+    let label = match app.picked_font(slot) {
+        None => bundled_font(slot).to_string(),
+        Some(name) if crate::fonts::is_installed(slot) => name.to_string(),
+        Some(name) => format!("{name} (not installed)"),
+    };
+    button(text(label).size(12.5))
+        .padding(Padding::from([6, 12]))
+        .on_press(Message::OpenFontPicker(slot))
+        .style(move |_, status| outline_style(status, true, pal))
         .into()
 }
 

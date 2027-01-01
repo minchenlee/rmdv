@@ -15,7 +15,9 @@ Press <kbd>⌘,</kbd> to open Settings. Changes apply at once.
 | Window glass, Glass opacity | Lets the desktop show through the window (macOS) |
 | Font size | Same as <kbd>⌘+</kbd> and <kbd>⌘-</kbd> |
 | Line spacing | Compact, Default or Relaxed |
-| Chinese characters | The shapes of characters that Simplified and Traditional Chinese share, such as 芯 and 片. Auto follows the first Chinese language in your system settings; without one, the shapes are Traditional |
+| Text font | The font for the words of a document, from the fonts on your computer. Code and math keep their own. Bold text stays in the default font when yours has no bold |
+| Chinese font | The font for Chinese characters, in code too. Characters it lacks use the default font |
+| Chinese characters | In the default font, the shapes of characters that Simplified and Traditional Chinese share, such as 芯 and 片. Auto follows the first Chinese language in your system settings; without one, the shapes are Traditional |
 | Toolbar | Always there, or only when the pointer is at the top edge |
 
 ## Reading

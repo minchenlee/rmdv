@@ -41,6 +41,12 @@ pub struct Prefs {
     /// Settings → Chinese characters: Simplified or Traditional shapes.
     #[serde(default, deserialize_with = "lenient_hanzi_shapes")]
     pub hanzi_shapes: crate::fonts::HanziShapes,
+    /// Settings → Text font: a family of the system; `None` is Inter.
+    #[serde(default, deserialize_with = "lenient_font")]
+    pub text_font: Option<String>,
+    /// Settings → Chinese font: a family of the system; `None` is Noto Sans.
+    #[serde(default, deserialize_with = "lenient_font")]
+    pub chinese_font: Option<String>,
     /// Settings → Reading width: the reading column's cap.
     #[serde(default, deserialize_with = "lenient_reading_width")]
     pub reading_width: crate::theme::ReadingWidth,
@@ -286,6 +292,16 @@ where
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
+/// A font that is not a name is the bundled one.
+fn lenient_font<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let name = value.as_str().map(str::trim).filter(|n| !n.is_empty());
+    Ok(name.map(str::to_owned))
+}
+
 /// An unknown or malformed reading width (an early build saved pixels)
 /// falls back to Default instead of failing the whole file.
 fn lenient_reading_width<'de, D>(deserializer: D) -> Result<crate::theme::ReadingWidth, D::Error>
@@ -352,6 +368,8 @@ impl Default for Prefs {
             font_scale: default_font_scale(),
             line_spacing: crate::theme::LineSpacing::Default,
             hanzi_shapes: crate::fonts::HanziShapes::Auto,
+            text_font: None,
+            chinese_font: None,
             reading_width: crate::theme::ReadingWidth::Default,
             show_hidden: false,
             smooth_scroll: true,
@@ -464,6 +482,19 @@ mod tests {
         assert!(!prefs.show_footer);
         let prefs: Prefs = serde_json::from_str(r#"{"font_scale":9.0}"#).unwrap();
         assert_eq!(prefs.font_scale, FONT_SCALE_MAX);
+    }
+
+    #[test]
+    fn a_font_that_is_not_a_name_is_the_bundled_one() {
+        for (json, font) in [
+            ("{}", None),
+            (r#"{"text_font":"Georgia"}"#, Some("Georgia")),
+            (r#"{"text_font":" "}"#, None),
+            (r#"{"text_font":3}"#, None),
+        ] {
+            let prefs: Prefs = serde_json::from_str(json).unwrap();
+            assert_eq!(prefs.text_font.as_deref(), font, "{json}");
+        }
     }
 
     #[test]

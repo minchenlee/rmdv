@@ -930,6 +930,90 @@ pub(in crate::app) fn theme_overlay<'a>(
     overlay_frame(column![input, divider, body].into(), pal, 480.0, 428.0)
 }
 
+/// Settings → Text font or Chinese font: the system's families, after the
+/// bundled one.
+pub(in crate::app) fn font_overlay<'a>(
+    slot: crate::fonts::FontSlot,
+    query: &'a str,
+    fonts: Vec<FontEntry>,
+    selected: usize,
+    current: Option<&str>,
+    loading: bool,
+    pal: Palette,
+) -> Element<'a, Message> {
+    let placeholder = match slot {
+        crate::fonts::FontSlot::Text => "Pick text font…",
+        crate::fonts::FontSlot::Chinese => "Pick Chinese font…",
+    };
+    let input = overlay_query_row(
+        text_input(placeholder, query)
+            .id(App::overlay_input_id())
+            .on_input(Message::OverlayQueryChanged)
+            .on_submit(Message::OverlayConfirm)
+            .padding(Padding::from([13, 10]))
+            .size(15)
+            .style(move |_, _| iced::widget::text_input::Style {
+                background: Color::TRANSPARENT.into(),
+                border: Border::default(),
+                icon: pal.muted,
+                placeholder: pal.subtle,
+                value: pal.fg,
+                selection: pal.selection,
+            }),
+        query,
+        pal,
+    );
+    let mut list = Column::new().spacing(0).padding(Padding::from([6, 8]));
+    for (i, font) in fonts.into_iter().enumerate() {
+        let is_sel = i == selected;
+        let marker: Element<'a, Message> = if font.name.as_deref() == current {
+            icon::glyph(ic::CHECK, 12.0, pal.accent).into()
+        } else {
+            Space::new().width(12.0).into()
+        };
+        let mut line = irow![
+            marker,
+            Space::new().width(8),
+            text(font.label).size(13).color(pal.fg),
+        ]
+        .align_y(iced::Alignment::Center);
+        if let Some(local) = font.local {
+            line = line
+                .push(Space::new().width(10))
+                .push(text(local).size(13).color(pal.muted));
+        }
+        let row = button(line)
+            .padding(Padding::from([7, 12]))
+            .width(Length::Fill)
+            .style(list_row_style(is_sel, pal))
+            .on_press(Message::OverlayPick(i));
+        list = list.push(hover_row(row, is_sel, Message::OverlayHover(i)));
+    }
+    if loading {
+        list = list.push(
+            container(
+                text("Reading the system's fonts…")
+                    .size(13)
+                    .color(pal.muted),
+            )
+            .padding(Padding::from([7, 32])),
+        );
+    }
+    let body = scrollable(list)
+        .id(App::overlay_scroll_id())
+        .on_scroll(Message::OverlayScrolled)
+        .height(Length::Fill)
+        .direction(slim_scroll_direction())
+        .style(move |_, status| sleek_scrollable_style(status, pal, true));
+    let divider = container(Space::new().height(1.0))
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(pal.rule.into()),
+            ..Default::default()
+        });
+    overlay_frame(column![input, divider, body].into(), pal, 480.0, 428.0)
+}
+
 pub(in crate::app) fn picker_hint_footer<'a>(pal: Palette) -> Element<'a, Message> {
     let hint = |k: &'static str, label: &'static str| -> Element<'a, Message> {
         irow![

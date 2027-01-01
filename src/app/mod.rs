@@ -487,6 +487,8 @@ pub struct App {
     pub full_mindmap_progress: Option<FullMindmapProgress>,
     pub custom_themes: Vec<crate::theme_load::CustomTheme>,
     pub theme_id: crate::theme::ThemeId,
+    /// The system's fonts, once a font list has asked for them.
+    pub(crate) fonts: Option<Vec<crate::fonts::Family>>,
     pub image_cache: ImageCache,
     pub zoom_url: Option<String>,
     pub view_mode: ViewMode,
@@ -945,6 +947,7 @@ impl Default for App {
             full_mindmap_progress: None,
             custom_themes: Vec::new(),
             theme_id: crate::theme::ThemeId::Preset(preset),
+            fonts: None,
             image_cache: ImageCache::default(),
             zoom_url: None,
             view_mode: ViewMode::Rendered,
@@ -2508,6 +2511,7 @@ impl App {
             Overlay::FileFinder => self.filtered_files().len(),
             Overlay::Command => self.filtered_commands().len(),
             Overlay::ThemePicker => self.filtered_themes().len(),
+            Overlay::FontPicker(slot) => self.filtered_fonts(slot).len(),
             Overlay::FolderPicker => self.picker.as_ref().map(|p| p.entries.len()).unwrap_or(0),
             Overlay::Headings | Overlay::Links => self.filtered_jumps().len(),
             Overlay::None | Overlay::ImageZoom | Overlay::Shortcuts => 0,
@@ -2522,9 +2526,11 @@ impl App {
             // FileFinder renders at most FILE_FINDER_ROW_CAP rows; scroll
             // math matches.
             Overlay::FileFinder => (len.min(FILE_FINDER_ROW_CAP), 32.0),
-            Overlay::Command | Overlay::ThemePicker | Overlay::Headings | Overlay::Links => {
-                (len, JUMP_ROW_H)
-            }
+            Overlay::Command
+            | Overlay::ThemePicker
+            | Overlay::FontPicker(_)
+            | Overlay::Headings
+            | Overlay::Links => (len, JUMP_ROW_H),
             Overlay::FolderPicker => (len, 33.0),
             Overlay::None | Overlay::ImageZoom | Overlay::Shortcuts => (0, 32.0),
         };
@@ -2551,6 +2557,7 @@ impl App {
         crate::system_look::install();
         let mut app = Self::default();
         crate::fonts::set_hanzi_shapes(app.prefs.hanzi_shapes);
+        app.apply_picked_fonts();
         app.drafts.root = crate::drafts::default_root();
         app.launch_store = crate::launch_guard::default_store();
         let seen = app.open_seen(crate::seen::default_root());
@@ -4666,6 +4673,15 @@ impl App {
                     pal,
                 )
             }
+            Overlay::FontPicker(slot) => font_overlay(
+                slot,
+                &self.overlay_query,
+                self.filtered_fonts(slot),
+                self.overlay_selected,
+                self.picked_font(slot),
+                self.fonts.is_none(),
+                pal,
+            ),
             Overlay::Shortcuts => shortcuts_overlay(pal),
             Overlay::ImageZoom => {
                 // A sharper raster, once made, draws at the inline raster's

@@ -346,33 +346,29 @@ fn passage_view(passage: &Passage, most: usize, pal: Palette) -> Element<'_, Mes
     }
 }
 
-/// `text` in the faces that the document sets it in: Chinese in the bundled
-/// ones, as another face would draw some characters another way.
+/// `text` in the faces that the document sets it in: the picked or
+/// bundled ones, as another face would draw some characters another way.
 fn in_faces<'a>(text: &'a str, code: bool, heading: bool, mut push: impl FnMut(Words<'a>)) {
-    use iced::font::Weight;
-    let mut set = |part: &'a str, mut font: iced::Font, weight: Weight| {
-        if heading {
-            font.weight = weight;
-        }
-        push(span(part).font(font));
+    let mut set = |part: &'a str, font: iced::Font| push(span(part).font(font));
+    let weight = if heading {
+        fonts::SEMIBOLD
+    } else {
+        fonts::REGULAR
     };
     crate::render::for_text_runs(text, |run, cjk| {
         if !cjk && code {
-            set(run, fonts::MONO, Weight::Normal);
+            set(run, fonts::MONO);
         } else if !cjk {
-            set(run, iced::Font::with_name("Inter"), Weight::Semibold);
+            for (part, family, weight) in fonts::text_segments(run, weight) {
+                set(part, fonts::font(family, weight));
+            }
         } else if code {
-            for (part, sc) in fonts::sc_segments(run) {
-                let face = if sc {
-                    fonts::CjkFace::Sc
-                } else {
-                    fonts::CjkFace::Tc
-                };
-                set(part, iced::Font::with_name(face.family()), Weight::Normal);
+            for (part, face) in fonts::code_cjk_segments(run) {
+                set(part, face.font(false));
             }
         } else {
-            for (part, face) in fonts::cjk_segments(run) {
-                set(part, iced::Font::with_name(face.family()), Weight::Bold);
+            for (part, face) in fonts::cjk_segments(run, heading) {
+                set(part, face.font(heading));
             }
         }
     });

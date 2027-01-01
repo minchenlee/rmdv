@@ -455,6 +455,12 @@ pub enum Message {
     SetLineSpacing(crate::theme::LineSpacing),
     /// Settings → Chinese characters.
     SetHanziShapes(crate::fonts::HanziShapes),
+    /// Settings → Text font or Chinese font: open the list of fonts.
+    OpenFontPicker(crate::fonts::FontSlot),
+    /// The system's fonts, read for that list.
+    FontsListed(Vec<crate::fonts::Family>),
+    /// A family of the system, or `None` for the bundled one.
+    SetFont(crate::fonts::FontSlot, Option<String>),
     /// Settings → Reading width.
     SetReadingWidth(crate::theme::ReadingWidth),
     /// ⌘⌥[ / ⌘⌥]: one Reading width step narrower (-1) or wider (1).

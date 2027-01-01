@@ -1463,6 +1463,24 @@ struct Style {
     broken: bool,
 }
 
+impl Style {
+    /// Semibold in a heading, bold in bold text.
+    fn weight(&self, code: bool) -> u16 {
+        if self.bold {
+            crate::fonts::BOLD
+        } else if self.heading && !code {
+            crate::fonts::SEMIBOLD
+        } else {
+            crate::fonts::REGULAR
+        }
+    }
+
+    fn cjk_bold(&self, code: bool) -> bool {
+        self.weight(code) > crate::fonts::REGULAR
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn make_span<'a>(
     text_str: &'a str,
     pal: &Palette,
@@ -1470,14 +1488,16 @@ fn make_span<'a>(
     st: &Style,
     code: bool,
     cjk: Option<crate::fonts::CjkFace>,
+    // The font of other text; `None` is the interface's.
+    text_font: Option<iced::Font>,
     bg: Option<iced::Color>,
 ) -> RtSpan<'a> {
+    use crate::fonts;
     let mut font = if let Some(face) = cjk {
-        iced::Font::with_name(face.family())
-    } else if code {
-        crate::fonts::MONO
+        // The bundled CJK faces have no semibold; bold is their nearest.
+        face.font(st.cjk_bold(code))
     } else {
-        iced::Font::with_name("Inter")
+        text_font.unwrap_or_else(|| fonts::font(fonts::UI_FAMILY, st.weight(code)))
     };
     // CJK fonts generally do not ship italic faces. Asking cosmic-text for
     // one prevents it from selecting the normal CJK fallback face, so keep
@@ -1485,16 +1505,6 @@ fn make_span<'a>(
     // styling.
     if st.italic && cjk.is_none() {
         font.style = iced::font::Style::Italic;
-    }
-    if st.bold {
-        font.weight = iced::font::Weight::Bold;
-    } else if st.heading && !code {
-        // The bundled CJK faces have no semibold; bold is their nearest.
-        font.weight = if cjk.is_some() {
-            iced::font::Weight::Bold
-        } else {
-            iced::font::Weight::Semibold
-        };
     }
     let mut s = span(text_str).size(size).font(font);
     if st.strike {
@@ -1570,11 +1580,17 @@ fn push_styled_runs<'a>(
 ) {
     for_text_runs(text_str, |run, cjk| {
         if cjk {
-            for (part, face) in crate::fonts::cjk_segments(run) {
-                out.push(make_span(part, pal, size, st, code, Some(face), bg));
+            for (part, face) in crate::fonts::cjk_segments(run, st.cjk_bold(code)) {
+                out.push(make_span(part, pal, size, st, code, Some(face), None, bg));
             }
+        } else if code {
+            let font = crate::fonts::font(crate::fonts::MONO_FAMILY, st.weight(code));
+            out.push(make_span(run, pal, size, st, code, None, Some(font), bg));
         } else {
-            out.push(make_span(run, pal, size, st, code, None, bg));
+            for (part, family, weight) in crate::fonts::text_segments(run, st.weight(code)) {
+                let font = crate::fonts::font(family, weight);
+                out.push(make_span(part, pal, size, st, code, None, Some(font), bg));
+            }
         }
     });
 }
@@ -1619,16 +1635,11 @@ fn push_code_runs<'a>(
             push(run, crate::fonts::MONO);
             return;
         }
-        // The bundled CJK faces; no platform has a universal CJK mono face
-        // that can be relied on here. Code keeps fullwidth punctuation
-        // unsqueezed, so only the TC/SC split applies.
-        for (part, sc) in crate::fonts::sc_segments(run) {
-            let family = if sc {
-                crate::fonts::CJK_SC_FAMILY
-            } else {
-                crate::fonts::CJK_FAMILY
-            };
-            push(part, iced::Font::with_name(family));
+        // The faces of the text around it; no platform has a universal CJK
+        // mono face that can be relied on here. Code keeps fullwidth
+        // punctuation unsqueezed.
+        for (part, face) in crate::fonts::code_cjk_segments(run) {
+            push(part, face.font(false));
         }
     });
 }
@@ -1674,7 +1685,7 @@ fn push_math<'a>(
             continue;
         }
         let run = &shown[start..i];
-        let mut s = make_span(run, pal, size, st, false, None, bg);
+        let mut s = make_span(run, pal, size, st, false, None, None, bg);
         if !run.starts_with(body_face) {
             let mut font = iced::Font::with_name(crate::fonts::MATH_FAMILY);
             if st.bold {
@@ -1717,7 +1728,7 @@ fn push_script<'a>(
     if let [Inline::Text(t)] = children {
         if let Some(shown) = crate::tex_unicode::script_text(t, up) {
             let bg = whole_match(t, ctx);
-            let mut s = make_span("", pal, size, st, false, None, bg);
+            let mut s = make_span("", pal, size, st, false, None, None, bg);
             s.text = shown.into();
             out.push(s);
             return;
@@ -2001,10 +2012,12 @@ fn render_callout<'a>(
             TextFills::of(pal),
         ));
     } else if let Some(t) = default_title.clone() {
-        head = head.push(text(t).size(typ.body_size).color(accent).font(iced::Font {
-            weight: iced::font::Weight::Bold,
-            ..iced::Font::with_name("Inter")
-        }));
+        head = head.push(
+            text(t.clone())
+                .size(typ.body_size)
+                .color(accent)
+                .font(crate::fonts::text_font(&t, crate::fonts::BOLD)),
+        );
     }
     let mut col = Column::new().spacing(CALLOUT_GAP);
     if has_title || fold.is_some() {

@@ -8691,3 +8691,61 @@ fn hanzi_shapes_change_drops_old_drawings() {
     assert!(h.app.image_cache.get("/notes/c.svg").is_none());
     assert!(h.app.image_cache.contains_key("https://a.example/d.svg"));
 }
+
+/// Settings → Text font and Chinese font reach the open page, not its code.
+#[test]
+fn rich_app_picked_fonts_change_the_open_page() {
+    use crate::fonts::{FontSlot, CJK_SC_FAMILY, MONO_FAMILY};
+    let pick = |h: &mut H, slot, name: Option<&str>| {
+        let _ = h
+            .app
+            .update(Message::SetFont(slot, name.map(str::to_owned)));
+    };
+    let text = "Words 芯片\n\n| Words |\n| --- |\n| Words |\n";
+    let mut h = H::new(text);
+    let bundled = h.pixels();
+    pick(&mut h, FontSlot::Text, Some(MONO_FAMILY));
+    let mono = h.pixels();
+    assert!(mono != bundled);
+    pick(&mut h, FontSlot::Chinese, Some(CJK_SC_FAMILY));
+    assert!(h.pixels() != mono);
+    pick(&mut h, FontSlot::Text, None);
+    pick(&mut h, FontSlot::Chinese, None);
+    assert!(h.pixels() == bundled);
+
+    let mut h = H::new("```rust\nlet words = 1;\n```\n");
+    let bundled = h.pixels();
+    pick(&mut h, FontSlot::Text, Some(CJK_SC_FAMILY));
+    assert!(h.pixels() == bundled);
+}
+
+#[test]
+fn the_font_list_filters_and_picks() {
+    use crate::fonts::{Family, FontSlot};
+    let family = |name: &str, local: Option<&str>, chinese| Family {
+        name: name.into(),
+        local: local.map(str::to_owned),
+        text: true,
+        chinese,
+    };
+    let mut h = H::new("Words\n");
+    let app = &mut h.app;
+    let _ = app.update(Message::OpenFontPicker(FontSlot::Chinese));
+    assert_eq!(app.overlay, Overlay::FontPicker(FontSlot::Chinese));
+    let _ = app.update(Message::FontsListed(vec![
+        family("Georgia", None, false),
+        family("Kaiti TC", Some("楷體-繁"), true),
+        family("Songti TC", Some("宋體-繁"), true),
+    ]));
+    assert_eq!(app.filtered_fonts(FontSlot::Chinese).len(), 3);
+    assert_eq!(app.filtered_fonts(FontSlot::Text).len(), 4);
+    let _ = app.update(Message::OverlayQueryChanged("宋".into()));
+    let _ = app.update(Message::OverlayConfirm);
+    assert_eq!(app.overlay, Overlay::None);
+    assert_eq!(app.prefs.chinese_font.as_deref(), Some("Songti TC"));
+    // The list opens on the font in use; its first row is the bundled one.
+    let _ = app.update(Message::OpenFontPicker(FontSlot::Chinese));
+    assert_eq!(app.overlay_selected, 2);
+    let _ = app.update(Message::OverlayPick(0));
+    assert_eq!(app.prefs.chinese_font, None);
+}

@@ -120,6 +120,7 @@ impl ExportStyle {
 pub fn style_for_cli(theme: Option<&str>) -> Result<(Option<ExportStyle>, AutoLook), String> {
     let prefs = crate::prefs::load();
     crate::fonts::set_hanzi_shapes(prefs.hanzi_shapes);
+    crate::fonts::set_picked_names(prefs.text_font.as_deref(), prefs.chinese_font.as_deref());
     let look = AutoLook {
         font_scale: crate::prefs::clamp_font_scale(prefs.font_scale),
         line_spacing: prefs.line_spacing,
@@ -1114,13 +1115,27 @@ fn stylesheet(style: Option<&ExportStyle>, look: &AutoLook) -> String {
     } else {
         r#""Noto Sans TC","PingFang TC","Hiragino Sans","Noto Sans SC","Microsoft JhengHei""#
     };
-    let base = BASE_CSS.replace("HANZI_FACES", hanzi);
+    let [text, chinese] = crate::fonts::picked_names()
+        .map(|name| name.as_deref().map(css_family).unwrap_or_default());
+    let base = BASE_CSS
+        .replace("HANZI_FACES", hanzi)
+        .replace("TEXT_FONT", &text)
+        .replace("CHINESE_FONT", &chinese);
     format!("{root}figure.diagram{{background:{diagram_bg}}}\n{base}")
+}
+
+/// A picked family as an entry of a CSS font list, with its comma. The name
+/// comes from a font file, so nothing in it may end the string or the style
+/// element.
+fn css_family(name: &str) -> String {
+    let special = |c: char| c.is_control() || matches!(c, '"' | '\\' | '<' | '>');
+    let name: String = name.chars().filter(|c| !special(*c)).collect();
+    format!("\"{name}\",")
 }
 
 const BASE_CSS: &str = r#"*{box-sizing:border-box}
 html{background:var(--bg);color:var(--fg)}
-body{margin:0;font-size:var(--body);line-height:var(--lh);font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",HANZI_FACES,Helvetica,Arial,sans-serif;-webkit-text-size-adjust:100%;-webkit-font-smoothing:antialiased}
+body{margin:0;font-size:var(--body);line-height:var(--lh);font-family:TEXT_FONTInter,CHINESE_FONT-apple-system,BlinkMacSystemFont,"Segoe UI",HANZI_FACES,Helvetica,Arial,sans-serif;-webkit-text-size-adjust:100%;-webkit-font-smoothing:antialiased}
 .rmdv{max-width:calc(var(--maxw) + 4rem);margin:0 auto;padding:3rem 2rem 5rem;overflow-wrap:break-word}
 h1,h2,h3,h4,h5,h6{line-height:1.3;margin:1em 0 .45em;font-weight:600}
 h1{font-size:var(--h1);margin-top:1.08em}h2{font-size:var(--h2);margin-top:1.1em}h3{font-size:var(--h3)}
@@ -1195,6 +1210,19 @@ mod tests {
             assert!(css.contains(&sheet), "{sheet} missing from {css}");
         }
         assert!(saved_palette(Some("no-such-theme")).is_none());
+    }
+
+    #[test]
+    fn picked_fonts_come_before_the_ones_they_replace() {
+        let fonts = || {
+            let css = stylesheet(None, &AutoLook::default());
+            let at = css.find("font-family:").expect("a font list");
+            css[at..].chars().take(70).collect::<String>()
+        };
+        assert!(fonts().starts_with("font-family:Inter,-apple-system,"));
+        crate::fonts::set_picked_names(Some("Georgia"), Some("Kaiti</style>\" TC"));
+        let list = r#"font-family:"Georgia",Inter,"Kaiti/style TC",-apple-system,"#;
+        assert!(fonts().starts_with(list), "{}", fonts());
     }
 
     #[test]
