@@ -335,7 +335,7 @@ pub fn rasterize_svg(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
     const TARGET: f32 = 2048.0;
     // usvg starts with no fonts and drops text it has no font for.
     let opt = usvg::Options {
-        fontdb: crate::diagram::drawing_fonts(),
+        fontdb: crate::diagram::drawing_fonts(crate::fonts::simplified_shapes()),
         ..usvg::Options::default()
     };
     let tree = usvg::Tree::from_data(bytes, &opt).map_err(|e| e.to_string())?;

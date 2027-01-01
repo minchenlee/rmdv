@@ -101,6 +101,31 @@ impl ImageCache {
         }
     }
 
+    /// Drop what was rasterized from SVGs for the zoom viewer, so that the
+    /// next zoom paints them with the fonts of now.
+    pub(super) fn forget_svg_rasters(&mut self) {
+        for state in self.map.values_mut() {
+            if let ImageState::LoadedSvg { raster, .. } = state {
+                *raster = None;
+            }
+        }
+        // A local SVG that only the viewer has read is held as its raster.
+        let drawn: Vec<String> = self
+            .map
+            .iter()
+            .filter(|(k, v)| {
+                matches!(v, ImageState::Loaded(_))
+                    && k.to_ascii_lowercase().ends_with(".svg")
+                    && !super::is_remote_url(k)
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in drawn {
+            self.remove(&key);
+        }
+        self.resync_cost();
+    }
+
     pub fn len(&self) -> usize {
         self.map.len()
     }

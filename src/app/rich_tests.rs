@@ -8655,3 +8655,39 @@ fn rich_app_hanzi_shapes_change_on_the_open_page() {
     assert!(traditional == h.pixels());
     assert_eq!(rd(&h.app).doc.markdown(), text);
 }
+
+/// Drawings made before the choice are not kept.
+#[test]
+fn hanzi_shapes_change_drops_old_drawings() {
+    use super::image_cache::ImageState;
+    use crate::fonts::HanziShapes;
+    let mut h = H::new("```dot\ndigraph { A }\n```\n");
+    let pixels = || iced::widget::image::Handle::from_rgba(1, 1, vec![0; 4]);
+    h.app.image_cache.insert(
+        "https://a.example/b.svg".into(),
+        ImageState::LoadedSvg {
+            svg: iced::widget::svg::Handle::from_memory(b"<svg/>".to_vec()),
+            bytes: std::sync::Arc::new(b"<svg/>".to_vec()),
+            raster: Some(pixels()),
+        },
+    );
+    for key in ["/notes/c.svg", "https://a.example/d.svg"] {
+        h.app
+            .image_cache
+            .insert(key.into(), ImageState::Loaded(pixels()));
+    }
+    let _ = h
+        .app
+        .update(Message::SetHanziShapes(HanziShapes::Traditional));
+    let before = h.app.diagram_theme_id;
+    let _ = h
+        .app
+        .update(Message::SetHanziShapes(HanziShapes::Simplified));
+    assert_ne!(h.app.diagram_theme_id, before);
+    assert!(matches!(
+        h.app.image_cache.get("https://a.example/b.svg"),
+        Some(ImageState::LoadedSvg { raster: None, .. })
+    ));
+    assert!(h.app.image_cache.get("/notes/c.svg").is_none());
+    assert!(h.app.image_cache.contains_key("https://a.example/d.svg"));
+}

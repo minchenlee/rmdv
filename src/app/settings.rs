@@ -280,11 +280,13 @@ impl App {
         self.prefs.hanzi_shapes = shapes;
         self.save_prefs();
         crate::fonts::set_hanzi_shapes(shapes);
+        self.image_cache.forget_svg_rasters();
         self.keeping_place(|app| {
             app.height_cache.forget_measured();
             app.rebuild_virt_here();
-            let preview_measure = app.refresh_full_mindmap_preview_heights();
-            Task::batch([app.measure_window_heights(), preview_measure])
+            // Diagrams are drawn again too, as for a new palette.
+            let drawings = app.theme_changed();
+            Task::batch([app.measure_window_heights(), drawings])
         })
     }
 

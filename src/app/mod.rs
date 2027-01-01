@@ -3300,6 +3300,7 @@ impl App {
     fn prime_diagram_cache(&mut self) -> Task<Message> {
         let theme_id = self.diagram_theme_id;
         let palette = self.palette;
+        let simplified = crate::fonts::simplified_shapes();
         // Editor font carries through to mermaid/dot output for visual parity.
         let font_family = "JetBrains Mono".to_string();
         // Dedupe by hash so duplicate diagram blocks share a single task.
@@ -3364,7 +3365,7 @@ impl App {
                 .put((hash, theme_id), crate::diagram::DiagramState::Pending);
             let ff = font_family.clone();
             tasks.push(Task::perform(
-                crate::diagram::render_blocking_async(kind, source, palette, ff),
+                crate::diagram::render_blocking_async(kind, source, palette, ff, simplified),
                 move |result| Message::DiagramRendered {
                     hash,
                     theme_id,
@@ -3379,12 +3380,12 @@ impl App {
         }
     }
 
-    /// Recompute `diagram_theme_id` from current palette. Returns true iff
-    /// the id changed (i.e. palette actually differs). Callers can skip
-    /// `prime_diagram_cache` when this returns false — palette unchanged
-    /// means existing cache entries are still valid.
+    /// Recompute `diagram_theme_id` from the current palette and shapes of
+    /// hanzi. Returns true iff the id changed. Callers can skip
+    /// `prime_diagram_cache` when this returns false: existing cache entries
+    /// are still valid.
     fn refresh_diagram_theme_id(&mut self) -> bool {
-        let new_id = crate::diagram::theme_id(&self.palette);
+        let new_id = crate::diagram::theme_id(&self.palette, crate::fonts::simplified_shapes());
         if new_id == self.diagram_theme_id {
             false
         } else {

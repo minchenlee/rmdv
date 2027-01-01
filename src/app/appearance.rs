@@ -183,7 +183,7 @@ impl App {
 
     /// What a new palette leaves to redo: preview heights, and diagrams drawn
     /// in the old colors.
-    fn theme_changed(&mut self) -> Task<Message> {
+    pub(super) fn theme_changed(&mut self) -> Task<Message> {
         let changed = self.refresh_diagram_theme_id();
         let geometry = self.refresh_full_mindmap_preview_heights();
         if !changed {
